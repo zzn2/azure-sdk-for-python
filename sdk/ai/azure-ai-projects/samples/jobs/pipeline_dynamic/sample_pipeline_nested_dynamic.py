@@ -7,6 +7,8 @@
 ``text_subgraph`` is a nested Pipeline component whose steps are fixed at submission, as in
 ``samples/jobs/sample_pipeline_nested.py``. ``fan_out`` is a top-level dynamic node whose steps
 are decided when it runs. The dynamic node must be a direct child of the submitted pipeline.
+The nested graph keeps its file outputs internal because promoting a nested output to a
+pipeline output is not supported yet.
 
 Set FOUNDRY_PROJECT_ENDPOINT, JOB_COMPUTE_ID, JOB_ENVIRONMENT_IMAGE,
 JOB_NODE_UAI_RESOURCE_ID, and JOB_INSTANCE_TYPE before running. The image must provide
@@ -45,15 +47,13 @@ _RUNTIME = {
 @pipeline(**_RUNTIME)
 def text_subgraph(text: str):
     first = produce(text=text)
-    second = normalize(message=first.outputs.message)
-    return {"message": second.outputs.normalized}
+    normalize(message=first.outputs.message)
 
 
 @pipeline(**_RUNTIME)
 def workflow(text: str, shard_count: str):
-    stage = text_subgraph(text=text)
+    text_subgraph(text=text)
     fan_out(shard_count=shard_count, label=text)
-    return {"message": stage.outputs.message}
 
 
 def main() -> None:
