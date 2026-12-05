@@ -12,13 +12,13 @@ from azure.ai.projects.dsl import component, dynamic
 
 
 @component(code="..")
-def process_shard(shard: int, label: str) -> None:
-    print(f"{label}: processing shard {shard}")
+def process_shard(shard: str, label: str) -> None:
+    print(f"{label}: processing shard {int(shard)}")
 
 
 @dynamic(code="..")
-def fan_out(shard_count: int, label: str) -> None:
+def fan_out(shard_count: str, label: str) -> None:
     # shard_count.result() is the value resolved when the pipeline runs, so the
     # number of process_shard nodes is decided at runtime rather than at submission.
-    for shard in range(shard_count.result()):
-        process_shard(shard=shard, label=label)
+    for shard in range(int(shard_count.result())):
+        process_shard(shard=str(shard), label=label)

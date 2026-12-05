@@ -50,14 +50,14 @@ def text_subgraph(text: str):
 
 
 @pipeline(**_RUNTIME)
-def workflow(text: str, shard_count: int):
+def workflow(text: str, shard_count: str):
     stage = text_subgraph(text=text)
     fan_out(shard_count=shard_count, label=text)
     return {"message": stage.outputs.message}
 
 
 def main() -> None:
-    job = workflow(text="hello", shard_count=2)
+    job = workflow(text="hello", shard_count="2")
     with (
         AzureCliCredential() as credential,
         AIProjectClient(

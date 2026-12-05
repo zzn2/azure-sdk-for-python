@@ -29,12 +29,12 @@ from steps.shards import fan_out
     user_assigned_identity_id=os.environ["JOB_NODE_UAI_RESOURCE_ID"],
     instance_type=os.environ["JOB_INSTANCE_TYPE"],
 )
-def workflow(shard_count: int, label: str):
+def workflow(shard_count: str, label: str):
     fan_out(shard_count=shard_count, label=label)
 
 
 def main() -> None:
-    job = workflow(shard_count=3, label="dynamic")
+    job = workflow(shard_count="3", label="dynamic")
     with (
         AzureCliCredential() as credential,
         AIProjectClient(
