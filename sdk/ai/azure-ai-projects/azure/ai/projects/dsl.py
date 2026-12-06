@@ -737,6 +737,7 @@ def parallel_run_function(
         "task": {"type": "run_function", **{key: value for key, value in asdict(task).items() if value is not None}},
     }
     spec["task"]["code"] = str(task.code)
+    spec["task"]["environment"] = {"image": task.environment}
     if version is not None:
         spec["version"] = str(version)
     if display_name is not None:
