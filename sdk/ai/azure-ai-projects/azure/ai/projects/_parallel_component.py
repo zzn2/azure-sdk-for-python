@@ -46,7 +46,7 @@ class RunFunction:
     append_row_to: Optional[str] = None
 
 
-def parallel_run_function(
+def parallel_run_function(  # pylint: disable=too-many-locals,too-many-statements
     *,
     name: str,
     inputs: Dict[str, Input],
