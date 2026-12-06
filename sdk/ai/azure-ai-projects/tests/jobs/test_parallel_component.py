@@ -5,8 +5,10 @@
 """Offline authoring and registration contracts; no parallel runtime execution."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlparse
 
 import pytest
 
@@ -15,7 +17,15 @@ from azure.ai.projects.aio import AIProjectClient as AsyncAIProjectClient
 from azure.ai.projects.models import Input, JobResourceConfiguration
 from azure.ai.projects.operations._job_helper import _command_component_versions
 
-from test_pipeline_jobs import _AsyncCredential, _Credential, _DSL_RUNTIME, _ENDPOINT, _Transport, _AsyncTransport
+from test_pipeline_jobs import (
+    _AsyncCredential,
+    _Credential,
+    _DSL_RUNTIME,
+    _ENDPOINT,
+    _Transport,
+    _AsyncTransport,
+    _registered_component_id,
+)
 
 _CODE = "azureai://accounts/fake-account/projects/fake-project/data/parallel-code/versions/1"
 _ID = "/workspaces/fake-account@fake-project@AML/components/score/versions/1"
@@ -220,3 +230,64 @@ async def test_local_task_code_upload_and_content_version(monkeypatch, tmp_path,
     )
     assert events == ["upload", "register"]
     assert submission.jobs["score"]["componentId"] == _ID
+
+
+@pytest.mark.parametrize("surface", ["pipeline_jobs", "beta.jobs"])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_wire_registration_then_component_reference(surface, is_async):
+    job = _job(_component(version="1"))
+    original = deepcopy(job.as_dict())
+    submitted = deepcopy(original)
+    node = submitted["jobs"]["score"]
+    spec = node.pop("component")
+    node["componentId"] = _registered_component_id("score", "1")
+    responses = [{"name": "parallel", "properties": submitted}] * 2
+    transport = _AsyncTransport(responses) if is_async else _Transport(responses)
+    client = (
+        AsyncAIProjectClient(_ENDPOINT, _AsyncCredential(), transport=transport)
+        if is_async
+        else AIProjectClient(_ENDPOINT, _Credential(), transport=transport)
+    )
+    operations = client.pipeline_jobs if surface == "pipeline_jobs" else client.beta.jobs
+    if is_async:
+        await operations.create_or_update("parallel", job)
+    else:
+        operations.create_or_update("parallel", job)
+    assert len(transport.requests) == 2
+    registration, request = transport.requests
+    assert registration.method == "PUT"
+    assert urlparse(registration.url).path.endswith("/components/score/versions/1")
+    assert json.loads(registration.body) == {"properties": {"componentSpec": spec}}
+    assert json.loads(request.body)["properties"] == submitted
+    assert job.as_dict() == original
+
+    # Reusing an already registered graph must not register it again or rewrite its reference.
+    from azure.ai.projects.models import PipelineJob
+
+    if is_async:
+        await operations.create_or_update("parallel", PipelineJob(submitted))
+    else:
+        operations.create_or_update("parallel", PipelineJob(submitted))
+    assert len(transport.requests) == 3
+    assert json.loads(transport.requests[-1].body)["properties"] == submitted
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_registration_without_id_never_submits(monkeypatch, is_async):
+    transport = _AsyncTransport([]) if is_async else _Transport([])
+    client = (
+        AsyncAIProjectClient(_ENDPOINT, _AsyncCredential(), transport=transport)
+        if is_async
+        else AIProjectClient(_ENDPOINT, _Credential(), transport=transport)
+    )
+    operations = client.pipeline_jobs
+    registrar = AsyncMock(return_value={}) if is_async else Mock(return_value={})
+    monkeypatch.setattr(operations._component_registration, "_register_command_component", registrar)
+    with pytest.raises(ValueError, match="executable ID"):
+        if is_async:
+            await operations.create_or_update("parallel", _job())
+        else:
+            operations.create_or_update("parallel", _job())
+    assert transport.requests == []
