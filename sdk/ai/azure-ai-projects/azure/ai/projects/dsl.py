@@ -910,17 +910,17 @@ def pipeline(  # pylint: disable=too-many-statements
             for name, value in bound.arguments.items():
                 annotation = annotations.get(name, signature.parameters[name].annotation)
                 if isinstance(annotation, Input):
-                    if annotation.type != AssetTypes.URI_FILE or (
-                        parent is None and (not isinstance(value, Input) or value.type != AssetTypes.URI_FILE)
+                    if annotation.type not in _DATA_PORT_TYPES or (
+                        parent is None and (not isinstance(value, Input) or value.type != annotation.type)
                     ):
-                        raise TypeError(f"Pipeline input '{name}' requires Input(type='uri_file', path=...).")
+                        raise TypeError(f"Pipeline input '{name}' requires Input(type='{annotation.type}', path=...).")
                     if parent is None:
                         if not value.path or "://" not in value.path:
                             raise ValueError(
                                 f"Pipeline input '{name}' requires a remote URI; local files are not supported."
                             )
                         job_inputs[name] = value
-                    port_type: str = AssetTypes.URI_FILE
+                    port_type: str = annotation.type
                     conversion = "str"
                 elif annotation in _PRIMITIVES and (
                     parent is not None or type(value) is annotation  # pylint: disable=unidiomatic-typecheck
