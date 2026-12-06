@@ -113,7 +113,7 @@ def _register(jobs_operations: Any, spec: Dict[str, Any], name: str) -> str:
         )
     )
     component_id = (registered or {}).get("id")
-    if not isinstance(component_id, str) or not component_id.lower().endswith(f"/components/{name}/versions/1".lower()):
+    if not isinstance(component_id, str) or not component_id.lower().endswith(f"/components/{name}/versions/1"):
         raise RuntimeError(f"Pipeline component {name}/1 registration returned an invalid component ID.")
     return component_id
 

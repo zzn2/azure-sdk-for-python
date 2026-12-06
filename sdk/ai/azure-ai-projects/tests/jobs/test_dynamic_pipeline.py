@@ -185,28 +185,28 @@ class _Registration:
 def test_register_uses_service_name_and_preview_header() -> None:
     spec = {"type": "pipeline", "inputs": {}, "jobs": {"a": {"type": "command"}}}
     operations = types.SimpleNamespace(_component_registration=_Registration())
-    component_id = _dynamic_executor._register(operations, spec, "Dynamic-Compiler-42")
+    component_id = _dynamic_executor._register(operations, spec, "mldyn_run_1")
     call = operations._component_registration.calls[0]
-    assert component_id == "/x/components/Dynamic-Compiler-42/versions/1"
-    assert call["name"] == "Dynamic-Compiler-42"
+    assert component_id == "/x/components/mldyn_run_1/versions/1"
+    assert call["name"] == "mldyn_run_1"
     assert call["version"] == "1"
     assert call["headers"] == {"Foundry-Features": "Jobs=V1Preview"}
     assert call["component"] == {
-        "properties": {"componentSpec": {**spec, "name": "Dynamic-Compiler-42", "version": "1"}}
+        "properties": {"componentSpec": {**spec, "name": "mldyn_run_1", "version": "1"}}
     }
 
 
 def test_register_rejects_unexpected_component_id() -> None:
     operations = types.SimpleNamespace(_component_registration=_Registration("/x/components/other/versions/1"))
     with pytest.raises(RuntimeError, match="invalid component ID"):
-        _dynamic_executor._register(operations, {"type": "pipeline", "jobs": {}}, "dynamic-compiler")
+        _dynamic_executor._register(operations, {"type": "pipeline", "jobs": {}}, "mldyn_run_1")
 
 
 def test_executor_registers_without_run_history_environment(
     flow: types.ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("AZUREML_RUN_ID", "run-1")
-    monkeypatch.setenv("AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME", "dynamic-compiler")
+    monkeypatch.setenv("AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME", "mldyn_run_1")
     for name in (
         "MLFLOW_TRACKING_URI",
         "MLFLOW_TRACKING_TOKEN",
@@ -236,12 +236,12 @@ def test_executor_registers_without_run_history_environment(
     assert uploads == ["fan_out-dynamic"]
     [registration] = registrations.calls
     spec = registration["component"]["properties"]["componentSpec"]
-    assert (registration["name"], registration["version"]) == ("dynamic-compiler", "1")
+    assert (registration["name"], registration["version"]) == ("mldyn_run_1", "1")
     assert sorted(spec["jobs"]) == ["train", "train_2"]
     for node in spec["jobs"].values():
         assert node["component"]["code"] == "azureml://datastores/test/paths/uploaded/"
         assert node["component"]["version"] == "1"
-    assert "Registered dynamic subgraph component: /x/components/dynamic-compiler/versions/1" in capsys.readouterr().out
+    assert "Registered dynamic subgraph component: /x/components/mldyn_run_1/versions/1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("component_name", [None, ""])

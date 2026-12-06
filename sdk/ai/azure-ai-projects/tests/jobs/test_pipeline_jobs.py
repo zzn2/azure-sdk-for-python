@@ -569,17 +569,17 @@ def test_dynamic_subgraph_registration_sends_named_pipeline_component() -> None:
     client = AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport)
     spec = {"type": "pipeline", "inputs": {}, "jobs": {"train": {"type": "command"}}}
 
-    component_id = _dynamic_executor._register(client.beta.jobs, spec, "dynamic-compiler")
+    component_id = _dynamic_executor._register(client.beta.jobs, spec, "mldyn_run_1")
 
     [request] = transport.requests
     assert request.method == "PUT"
-    assert urlparse(request.url).path.endswith("/components/dynamic-compiler/versions/1")
+    assert urlparse(request.url).path.endswith("/components/mldyn_run_1/versions/1")
     assert parse_qs(urlparse(request.url).query)["api-version"] == ["2026-01-15-preview"]
     assert request.headers["Foundry-Features"] == "Jobs=V1Preview"
     assert json.loads(request.body) == {
-        "properties": {"componentSpec": {**spec, "name": "dynamic-compiler", "version": "1"}}
+        "properties": {"componentSpec": {**spec, "name": "mldyn_run_1", "version": "1"}}
     }
-    assert component_id == _registered_component_id("dynamic-compiler", "1")
+    assert component_id == _registered_component_id("mldyn_run_1", "1")
 
 
 @pytest.mark.parametrize("error_code", ["ComponentVersionConflict", "ConflictWithDeletedComponent"])
@@ -595,7 +595,7 @@ def test_dynamic_subgraph_registration_propagates_conflicts(error_code: str) -> 
     client = AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport)
 
     with pytest.raises(ResourceExistsError) as error:
-        _dynamic_executor._register(client.beta.jobs, {"type": "pipeline", "jobs": {}}, "dynamic-compiler")
+        _dynamic_executor._register(client.beta.jobs, {"type": "pipeline", "jobs": {}}, "mldyn_run_1")
 
     assert error.value.status_code == 409
     assert len(transport.requests) == 1
