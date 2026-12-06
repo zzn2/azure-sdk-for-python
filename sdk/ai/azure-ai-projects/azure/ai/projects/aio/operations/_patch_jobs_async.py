@@ -254,13 +254,13 @@ class JobsOperations(_GeneratedJobsOps):
         await self._resolve_input_paths(name, job)
 
     async def _resolve_pipeline_code(self, name: str, job: PipelineJob) -> PipelineJob:
-        """Resolve code and register inline Commands on a submission copy.
+        """Resolve code and register command and parallel components on a submission copy.
 
         :param name: Name of the pipeline job.
         :type name: str
-        :param job: Pipeline job containing inline command nodes.
+        :param job: Pipeline job containing authored command or parallel nodes.
         :type job: ~azure.ai.projects.models.PipelineJob
-        :return: A submission copy referencing registered Command component IDs.
+        :return: A submission copy referencing registered component IDs.
         :rtype: ~azure.ai.projects.models.PipelineJob
         """
         try:

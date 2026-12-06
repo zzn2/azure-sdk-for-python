@@ -394,7 +394,7 @@ class _Node(SimpleNamespace):
 
     @property
     def resources(self) -> JobResourceConfiguration:
-        """A copy of this command node's resources.
+        """A copy of this command or parallel node's resources.
 
         Assign ``node.resources`` or call :meth:`set_resources` to change them; mutating the returned
         object does not update the node.
@@ -431,7 +431,7 @@ class _Node(SimpleNamespace):
         shm_size: Optional[str] = None,
         properties: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Update the given resource fields of this command node, keeping the others.
+        """Update the given resource fields of this command or parallel node, keeping the others.
 
         Values are sent to the service as given; the service decides which apply to the node's compute.
         Pass ``properties={}`` to send no properties.
@@ -866,6 +866,8 @@ def pipeline(  # pylint: disable=too-many-statements
     """Decorate a pipeline builder; calling it returns a native Foundry PipelineJob.
 
     Compute, image, identity, and instance type are inherited by each command node.
+    Parallel nodes inherit compute, identity, and instance type; their task supplies the image.
+    Data inputs support remote ``uri_file`` and ``uri_folder`` assets.
     Resource settings are sent as given and are not inferred from the compute type.
     Calling it inside another pipeline adds a nested Pipeline component and returns
     parent-owned output references instead of a standalone job. A different nested

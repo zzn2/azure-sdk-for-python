@@ -260,10 +260,10 @@ def _command_component_versions(jobs: Dict[str, Any], code_digests: Dict[str, st
 
 
 def _version_submission_components(jobs: Dict[str, Any], derived_versions: Dict[str, str]) -> None:
-    """Set the version of each inline Command component in a submission copy.
+    """Set the version of each inline Command or Parallel component in a submission copy.
 
-    Top-level components without an explicit version take their derived version. Nested inline
-    components, which are not registered, keep the default version ``"1"`` when none is set.
+    Registered components without an explicit version take their derived version. Nested inline
+    Commands, which are not registered, keep the default version ``"1"`` when none is set.
 
     :param jobs: Top-level graph nodes of the submission copy.
     :type jobs: dict[str, Any]
