@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 from azure.core.credentials import AccessToken
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.core.pipeline.transport import (
     AsyncHttpResponse,
     AsyncHttpTransport,
@@ -580,6 +580,25 @@ def test_dynamic_subgraph_registration_sends_named_pipeline_component() -> None:
         "properties": {"componentSpec": {**spec, "name": "dynamic-compiler", "version": "1"}}
     }
     assert component_id == _registered_component_id("dynamic-compiler", "1")
+
+
+@pytest.mark.parametrize("error_code", ["ComponentVersionConflict", "ConflictWithDeletedComponent"])
+def test_dynamic_subgraph_registration_propagates_conflicts(error_code: str) -> None:
+    class _ConflictTransport(_Transport):
+        def send(self, request: HttpRequest, **kwargs: Any) -> HttpResponse:
+            self.requests.append(request)
+            response = _JsonResponse(request, {"error": {"code": error_code, "message": "Component conflict"}})
+            response.status_code = 409
+            return response
+
+    transport = _ConflictTransport([])
+    client = AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport)
+
+    with pytest.raises(ResourceExistsError) as error:
+        _dynamic_executor._register(client.beta.jobs, {"type": "pipeline", "jobs": {}}, "dynamic-compiler")
+
+    assert error.value.status_code == 409
+    assert len(transport.requests) == 1
 
 
 def _assert_registered_pipeline_requests(requests: list[HttpRequest], properties: dict[str, Any]) -> None:
