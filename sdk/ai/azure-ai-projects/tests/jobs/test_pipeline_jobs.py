@@ -1902,7 +1902,9 @@ def _dsl_metadata_job() -> PipelineJob:
 def test_dsl_metadata_maps_to_job_and_sync_submission(surface: str, experiment: Optional[str]) -> None:
     job = _dsl_metadata_job()
     assert (job.description, job.tags, job.experiment_name) == (
-        "Train a model", {"team": "training"}, "decorator-experiment"
+        "Train a model",
+        {"team": "training"},
+        "decorator-experiment",
     )
     transport = _Transport([_response("Pipeline")])
     with AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport) as client:  # type: ignore[arg-type]

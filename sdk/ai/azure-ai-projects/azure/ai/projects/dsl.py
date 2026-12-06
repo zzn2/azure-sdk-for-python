@@ -716,8 +716,7 @@ def pipeline(  # pylint: disable=too-many-statements
     _check_display_name(display_name)
     if default_compute is not None:
         if not isinstance(default_compute, str) or not re.fullmatch(
-            r"/subscriptions/[^/\s?#]+/resourceGroups/[^/\s?#]+/providers/[^/\s?#]+"
-            r"(?:/[^/\s?#]+/[^/\s?#]+)+",
+            r"/subscriptions/[^/\s?#]+/resourceGroups/[^/\s?#]+/providers/[^/\s?#]+(?:/[^/\s?#]+/[^/\s?#]+)+",
             default_compute,
             flags=re.IGNORECASE,
         ):
