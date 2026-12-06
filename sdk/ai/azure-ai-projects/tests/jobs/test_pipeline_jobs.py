@@ -2404,3 +2404,17 @@ async def test_jobs_async_job_only_names_are_unique() -> None:
     paths = [urlparse(request.url).path for request in transport.requests]
     assert len(paths) == len(set(paths)) == 2
     assert all(re.fullmatch(r"/api/projects/fake-project/jobs/pipeline-[0-9a-f]{32}", path) for path in paths)
+
+def test_dsl_pipeline_accepts_and_ignores_experiment_name() -> None:
+    @dsl.pipeline(**_DSL_RUNTIME, experiment_name="aml-experiment")
+    def inner():
+        pass
+
+    @dsl.pipeline(**_DSL_RUNTIME, experiment_name="aml-experiment")
+    def outer():
+        inner()
+
+    assert inner().experiment_name is None
+    job = outer()
+    assert job.experiment_name is None
+    assert "experimentName" not in job.as_dict()

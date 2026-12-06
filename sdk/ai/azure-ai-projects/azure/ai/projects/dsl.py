@@ -671,6 +671,7 @@ def pipeline(  # pylint: disable=too-many-statements
     display_name: Optional[str] = None,
     description: Optional[str] = None,
     tags: Optional[Dict[str, str]] = None,
+    experiment_name: Optional[str] = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorate a pipeline builder; calling it returns a native Foundry PipelineJob.
 
@@ -700,9 +701,13 @@ def pipeline(  # pylint: disable=too-many-statements
     :paramtype description: str or None
     :keyword tags: Tags of the top-level PipelineJob.
     :paramtype tags: dict[str, str] or None
+    :keyword experiment_name: Accepted only for Azure ML compatibility; Foundry ignores it. Set the
+        experiment with create_or_update(experiment_name=...) instead.
+    :paramtype experiment_name: str or None
     :return: A decorator for a pipeline builder function.
     :rtype: callable
     """
+    del experiment_name  # Accepted only for Azure ML compatibility; Foundry ignores it.
     _check_display_name(display_name)
 
     def decorate(func: Callable[..., Any]) -> Callable[..., Any]:  # pylint: disable=too-many-statements
