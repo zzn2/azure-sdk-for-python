@@ -8,6 +8,7 @@ import ast
 import base64
 import inspect
 import json
+import re
 import textwrap
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -664,11 +665,15 @@ def dynamic(
 
 def pipeline(  # pylint: disable=too-many-statements
     *,
-    compute_id: str,
+    compute_id: Optional[str] = None,
+    default_compute: Optional[str] = None,
     environment_image_reference: str,
     user_assigned_identity_id: str,
     instance_type: Optional[str] = None,
     display_name: Optional[str] = None,
+    description: Optional[str] = None,
+    tags: Optional[Dict[str, str]] = None,
+    experiment_name: Optional[str] = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorate a pipeline builder; calling it returns a native Foundry PipelineJob.
 
@@ -677,9 +682,17 @@ def pipeline(  # pylint: disable=too-many-statements
     Calling it inside another pipeline adds a nested Pipeline component and returns
     parent-owned output references instead of a standalone job. A different nested
     compute resource ID is retained on that Pipeline node.
+    Description, tags, and experiment name belong to a standalone job; calling a
+    pipeline with any of these metadata arguments inside another pipeline raises
+    ValueError rather than discarding them.
 
-    :keyword compute_id: Compute resource ID inherited by the pipeline nodes.
-    :paramtype compute_id: str
+    :keyword compute_id: Compute resource ID inherited by the pipeline nodes. Required unless
+        default_compute is provided.
+    :paramtype compute_id: str or None
+    :keyword default_compute: Alias for compute_id accepting a full ARM resource ID for an existing
+        compute resource only; short names are not resolved. If both arguments are provided,
+        their values must be identical.
+    :paramtype default_compute: str or None
     :keyword environment_image_reference: Container image inherited by the pipeline nodes.
     :paramtype environment_image_reference: str
     :keyword user_assigned_identity_id: Identity resource ID inherited by the pipeline nodes.
@@ -690,10 +703,30 @@ def pipeline(  # pylint: disable=too-many-statements
     :keyword display_name: Display name of the pipeline job, or of the nested Pipeline component and its
         default node display name. Defaults to the function name for a pipeline job.
     :paramtype display_name: str or None
+    :keyword description: Description of the top-level PipelineJob.
+    :paramtype description: str or None
+    :keyword tags: Tags of the top-level PipelineJob.
+    :paramtype tags: dict[str, str] or None
+    :keyword experiment_name: Experiment name of the top-level PipelineJob. The job-only
+        create_or_update(experiment_name=...) submission argument overrides this value.
+    :paramtype experiment_name: str or None
     :return: A decorator for a pipeline builder function.
     :rtype: callable
     """
     _check_display_name(display_name)
+    if default_compute is not None:
+        if not isinstance(default_compute, str) or not re.fullmatch(
+            r"/subscriptions/[^/\s?#]+/resourceGroups/[^/\s?#]+/providers/[^/\s?#]+"
+            r"(?:/[^/\s?#]+/[^/\s?#]+)+",
+            default_compute,
+            flags=re.IGNORECASE,
+        ):
+            raise ValueError("default_compute must be a full ARM compute resource ID; short names are not supported.")
+        if compute_id is not None and compute_id != default_compute:
+            raise ValueError("compute_id and default_compute must match when both are provided.")
+        compute_id = default_compute
+    if compute_id is None:
+        raise TypeError("pipeline requires compute_id or default_compute.")
 
     def decorate(func: Callable[..., Any]) -> Callable[..., Any]:  # pylint: disable=too-many-statements
         signature = inspect.signature(func)
@@ -706,6 +739,11 @@ def pipeline(  # pylint: disable=too-many-statements
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             parent = _ACTIVE_PIPELINE.get()
+            if parent is not None and any(value is not None for value in (description, tags, experiment_name)):
+                raise ValueError(
+                    "description, tags, and experiment_name are top-level PipelineJob metadata "
+                    "and cannot be set on a nested pipeline."
+                )
             context = _PipelineContext(
                 compute_id, environment_image_reference, user_assigned_identity_id, instance_type
             )
@@ -774,6 +812,9 @@ def pipeline(  # pylint: disable=too-many-statements
                 if parent is None:
                     job = PipelineJob(
                         display_name=display_name or func.__name__,
+                        description=description,
+                        tags=tags,
+                        experiment_name=experiment_name,
                         compute_id=compute_id,
                         settings={"default_compute": compute_id, "force_rerun": True},
                         inputs=job_inputs,

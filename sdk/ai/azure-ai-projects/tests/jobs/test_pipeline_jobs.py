@@ -1183,8 +1183,9 @@ def test_dsl_nested_pipeline_accepts_parent_node_outputs_and_repeated_calls() ->
 
 @pytest.mark.parametrize("surface", ["jobs", "pipeline_jobs"])
 @pytest.mark.parametrize("different_compute", [False, True], ids=["inherited", "explicit"])
+@pytest.mark.parametrize("compute_argument", ["compute_id", "default_compute"])
 def test_dsl_nested_pipeline_preserves_compute(
-    monkeypatch: pytest.MonkeyPatch, surface: str, different_compute: bool
+    monkeypatch: pytest.MonkeyPatch, surface: str, different_compute: bool, compute_argument: str
 ) -> None:
     inner_compute = _COMPUTE + "-nested" if different_compute else _COMPUTE
 
@@ -1192,11 +1193,14 @@ def test_dsl_nested_pipeline_preserves_compute(
     def write(text: str, message: dsl.Output(type="uri_file")) -> None:
         Path(message).write_text(text, encoding="utf-8")
 
-    @dsl.pipeline(**{**_DSL_RUNTIME, "compute_id": inner_compute})
+    @dsl.pipeline(
+        **{key: value for key, value in _DSL_RUNTIME.items() if key != "compute_id"},
+        **{compute_argument: inner_compute},
+    )
     def text_subgraph(text: str):
         return {"message": write(text=text).outputs.message}
 
-    @dsl.pipeline(**_DSL_RUNTIME)
+    @dsl.pipeline(**_DSL_RUNTIME, description="Root job", tags={"scope": "root"}, experiment_name="root-experiment")
     def workflow(text: str):
         return {"receipt": text_subgraph(text=text).outputs.message}
 
@@ -1214,6 +1218,7 @@ def test_dsl_nested_pipeline_preserves_compute(
         expected_compute = {"compute": inner_compute} if different_compute else {}
         assert {key: value for key, value in stage.items() if key == "compute"} == expected_compute
         assert "compute" not in stage["component"]["jobs"]["write"]
+        assert not {"description", "tags", "experiment_name"} & stage["component"].keys()
         with AIProjectClient(
             endpoint=_ENDPOINT, credential=_Credential(), transport=transport  # type: ignore[arg-type]
         ) as client:
@@ -1225,6 +1230,9 @@ def test_dsl_nested_pipeline_preserves_compute(
         assert {key: value for key, value in wire_stage.items() if key == "compute"} == expected_compute
         assert properties["computeId"] == _COMPUTE
         assert properties["settings"]["default_compute"] == _COMPUTE
+        assert properties["description"] == "Root job"
+        assert properties["tags"] == {"scope": "root"}
+        assert properties["experimentName"] == "root-experiment"
         assert all(not path.exists() for path in paths.values())
     finally:
         for directory in job._component_code_dirs:
@@ -1829,6 +1837,131 @@ def test_dsl_display_names_match_azure_ml_authoring() -> None:
             directory.cleanup()
     with pytest.raises(ValueError):
         dsl.component(display_name="")
+
+
+@pytest.mark.parametrize(
+    "compute",
+    [
+        _COMPUTE,
+        "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/virtualClusters/vc",
+        "/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/test/attachedAksClusters/aks",
+    ],
+)
+def test_dsl_default_compute_matches_existing_compute_id(compute: str) -> None:
+    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "compute_id"}
+
+    def workflow():
+        pass
+
+    original = dsl.pipeline(**runtime, compute_id=compute)(workflow)()
+    aliased = dsl.pipeline(**runtime, default_compute=compute)(workflow)()
+    identical = dsl.pipeline(**runtime, compute_id=compute, default_compute=compute)(workflow)()
+    assert aliased.as_dict() == identical.as_dict() == original.as_dict()
+    assert aliased.compute_id == compute
+    assert aliased.settings == {"default_compute": compute, "force_rerun": True}
+    assert aliased.display_name == "workflow"
+    assert not {"description", "tags", "experimentName"} & aliased.as_dict().keys()
+
+
+@pytest.mark.parametrize(
+    "compute",
+    ["cpu", "", "azureml:cpu", "/subscriptions/test/computes/cpu", _COMPUTE + "/", _COMPUTE + "?x=1", 123],
+)
+def test_dsl_default_compute_rejects_non_arm_ids(compute: Any) -> None:
+    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "compute_id"}
+    with pytest.raises(ValueError, match="default_compute must be a full ARM compute resource ID"):
+        dsl.pipeline(**runtime, default_compute=compute)
+
+
+def test_dsl_compute_arguments_require_a_value_and_reject_conflicts() -> None:
+    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "compute_id"}
+    with pytest.raises(TypeError, match="pipeline requires compute_id or default_compute"):
+        dsl.pipeline(**runtime)
+    with pytest.raises(ValueError, match="compute_id and default_compute must match"):
+        dsl.pipeline(**runtime, compute_id=_COMPUTE, default_compute=_COMPUTE + "-other")
+    # The alias does not introduce new validation for the original argument.
+    assert callable(dsl.pipeline(**runtime, compute_id="existing-value"))
+
+
+def _dsl_metadata_job() -> PipelineJob:
+    @dsl.pipeline(
+        **_DSL_RUNTIME,
+        display_name="Training run",
+        description="Train a model",
+        tags={"team": "training"},
+        experiment_name="decorator-experiment",
+    )
+    def workflow():
+        pass
+
+    return workflow()
+
+
+@pytest.mark.parametrize("surface", ["jobs", "pipeline_jobs"])
+@pytest.mark.parametrize("experiment", [None, "submission-experiment"])
+def test_dsl_metadata_maps_to_job_and_sync_submission(surface: str, experiment: Optional[str]) -> None:
+    job = _dsl_metadata_job()
+    assert (job.description, job.tags, job.experiment_name) == (
+        "Train a model", {"team": "training"}, "decorator-experiment"
+    )
+    transport = _Transport([_response("Pipeline")])
+    with AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport) as client:  # type: ignore[arg-type]
+        operations = client.beta.jobs if surface == "jobs" else client.pipeline_jobs
+        operations.create_or_update(job, experiment_name=experiment)
+    properties = json.loads(transport.requests[-1].body)["properties"]
+    assert properties["description"] == job.description == "Train a model"
+    assert properties["tags"] == job.tags == {"team": "training"}
+    assert properties["displayName"] == "Training run"
+    assert properties["experimentName"] == job.experiment_name == (experiment or "decorator-experiment")
+    assert properties["computeId"] == _COMPUTE
+    assert properties["settings"] == {"default_compute": _COMPUTE, "force_rerun": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["jobs", "pipeline_jobs"])
+@pytest.mark.parametrize("experiment", [None, "submission-experiment"])
+async def test_dsl_metadata_maps_to_async_submission(surface: str, experiment: Optional[str]) -> None:
+    job = _dsl_metadata_job()
+    transport = _AsyncTransport([_response("Pipeline")])
+    async with AsyncAIProjectClient(
+        endpoint=_ENDPOINT, credential=_AsyncCredential(), transport=transport  # type: ignore[arg-type]
+    ) as client:
+        operations = client.beta.jobs if surface == "jobs" else client.pipeline_jobs
+        await operations.create_or_update(job, experiment_name=experiment)
+    properties = json.loads(transport.requests[-1].body)["properties"]
+    assert properties["description"] == "Train a model"
+    assert properties["tags"] == {"team": "training"}
+    assert properties["experimentName"] == job.experiment_name == (experiment or "decorator-experiment")
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"description": "Nested description"},
+        {"tags": {"team": "training"}},
+        {"experiment_name": "nested-experiment"},
+        {"description": ""},
+        {"tags": {}},
+        {"experiment_name": ""},
+    ],
+)
+def test_dsl_nested_pipeline_rejects_job_only_metadata_without_running_builder(metadata: dict) -> None:
+    calls = []
+
+    @dsl.pipeline(**_DSL_RUNTIME, **metadata)
+    def inner():
+        calls.append("inner")
+
+    @dsl.pipeline(**_DSL_RUNTIME)
+    def outer():
+        inner()
+
+    with pytest.raises(ValueError, match="top-level PipelineJob metadata.*nested pipeline"):
+        outer()
+    assert calls == []
+    job = inner()
+    assert calls == ["inner"]
+    assert all(getattr(job, name) == value for name, value in metadata.items())
 
 
 def test_dsl_repeated_component_calls_get_distinct_nodes() -> None:
