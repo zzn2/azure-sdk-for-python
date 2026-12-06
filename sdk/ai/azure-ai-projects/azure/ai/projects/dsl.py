@@ -381,7 +381,7 @@ class _Node(SimpleNamespace):
 
     @property
     def compute(self) -> str:
-        """Compute resource ID for this node; defaults to the pipeline's ``compute_id``."""
+        """Compute resource ID for this node; defaults to the pipeline's ``default_compute``."""
         key = "computeId" if self._graph_node["type"] == "parallel" else "compute"
         return self._graph_node.get(key, self._context.compute_id)
 
@@ -857,7 +857,7 @@ def dynamic(
 
 def pipeline(  # pylint: disable=too-many-statements
     *,
-    compute_id: str,
+    default_compute: str,
     environment_image_reference: str,
     user_assigned_identity_id: str,
     instance_type: Optional[str] = None,
@@ -873,8 +873,9 @@ def pipeline(  # pylint: disable=too-many-statements
     parent-owned output references instead of a standalone job. A different nested
     compute resource ID is retained on that Pipeline node.
 
-    :keyword compute_id: Compute resource ID inherited by the pipeline nodes.
-    :paramtype compute_id: str
+    :keyword default_compute: Default compute resource ID inherited by the pipeline nodes. A node can
+        override it by setting its ``compute``.
+    :paramtype default_compute: str
     :keyword environment_image_reference: Container image inherited by the pipeline nodes.
     :paramtype environment_image_reference: str
     :keyword user_assigned_identity_id: Identity resource ID inherited by the pipeline nodes.
@@ -902,7 +903,7 @@ def pipeline(  # pylint: disable=too-many-statements
             bound.apply_defaults()
             parent = _ACTIVE_PIPELINE.get()
             context = _PipelineContext(
-                compute_id, environment_image_reference, user_assigned_identity_id, instance_type
+                default_compute, environment_image_reference, user_assigned_identity_id, instance_type
             )
             if parent is not None:
                 context.code_dirs_by_root.update(parent.code_dirs_by_root)
@@ -969,8 +970,8 @@ def pipeline(  # pylint: disable=too-many-statements
                 if parent is None:
                     job = PipelineJob(
                         display_name=display_name or func.__name__,
-                        compute_id=compute_id,
-                        settings={"default_compute": compute_id, "force_rerun": True},
+                        compute_id=default_compute,
+                        settings={"default_compute": default_compute, "force_rerun": True},
                         inputs=job_inputs,
                         outputs=job_outputs,
                         jobs=context.jobs,
