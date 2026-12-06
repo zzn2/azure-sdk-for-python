@@ -723,8 +723,7 @@ def pipeline(  # pylint: disable=too-many-statements
             parent = _ACTIVE_PIPELINE.get()
             if parent is not None and any(value is not None for value in (description, tags)):
                 raise ValueError(
-                    "description and tags are top-level PipelineJob metadata "
-                    "and cannot be set on a nested pipeline."
+                    "description and tags are top-level PipelineJob metadata and cannot be set on a nested pipeline."
                 )
             context = _PipelineContext(
                 default_compute, environment_image_reference, user_assigned_identity_id, instance_type
