@@ -29,7 +29,7 @@ from azure.core.pipeline.transport import (
     HttpTransport,
 )
 
-from azure.ai.projects import AIProjectClient, dsl
+from azure.ai.projects import AIProjectClient, _dynamic_executor, dsl
 from azure.ai.projects.aio import AIProjectClient as AsyncAIProjectClient
 from azure.ai.projects.models import (
     AssetTypes,
@@ -562,6 +562,24 @@ def _registered_component_id(name: str, version: str) -> str:
         "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/"
         f"workspaces/fake-account@fake-project@AML/components/{name}/versions/{version}"
     )
+
+
+def test_dynamic_subgraph_registration_sends_named_pipeline_component() -> None:
+    transport = _Transport([])
+    client = AIProjectClient(endpoint=_ENDPOINT, credential=_Credential(), transport=transport)
+    spec = {"type": "pipeline", "inputs": {}, "jobs": {"train": {"type": "command"}}}
+
+    component_id = _dynamic_executor._register(client.beta.jobs, spec, "dynamic-compiler")
+
+    [request] = transport.requests
+    assert request.method == "PUT"
+    assert urlparse(request.url).path.endswith("/components/dynamic-compiler/versions/1")
+    assert parse_qs(urlparse(request.url).query)["api-version"] == ["2026-01-15-preview"]
+    assert request.headers["Foundry-Features"] == "Jobs=V1Preview"
+    assert json.loads(request.body) == {
+        "properties": {"componentSpec": {**spec, "name": "dynamic-compiler", "version": "1"}}
+    }
+    assert component_id == _registered_component_id("dynamic-compiler", "1")
 
 
 def _assert_registered_pipeline_requests(requests: list[HttpRequest], properties: dict[str, Any]) -> None:

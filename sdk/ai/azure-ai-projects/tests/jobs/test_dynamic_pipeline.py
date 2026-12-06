@@ -10,8 +10,9 @@ import importlib
 import json
 import sys
 import types
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 
@@ -181,82 +182,77 @@ class _Registration:
         return {"id": self.component_id or f"/x/components/{kwargs['name']}/versions/1"}
 
 
-def test_register_uses_content_derived_name_and_preview_header() -> None:
+def test_register_uses_service_name_and_preview_header() -> None:
     spec = {"type": "pipeline", "inputs": {}, "jobs": {"a": {"type": "command"}}}
     operations = types.SimpleNamespace(_component_registration=_Registration())
-    component_id = _dynamic_executor._register(operations, spec, "run-1")
+    component_id = _dynamic_executor._register(operations, spec, "Dynamic-Compiler-42")
     call = operations._component_registration.calls[0]
-    assert component_id == f"/x/components/{call['name']}/versions/1"
-    assert call["name"].startswith("mldyn-") and len(call["name"]) == 38
+    assert component_id == "/x/components/Dynamic-Compiler-42/versions/1"
+    assert call["name"] == "Dynamic-Compiler-42"
     assert call["version"] == "1"
     assert call["headers"] == {"Foundry-Features": "Jobs=V1Preview"}
-    resource = call["component"]["properties"]
-    assert resource["componentSpec"] == {**spec, "name": call["name"], "version": "1"}
-    assert resource["isAnonymous"] is True
-    assert len(resource["properties"]["client_component_hash"]) == 64
-    assert _dynamic_executor._register(operations, spec, "run-1") == component_id
-    assert _dynamic_executor._register(operations, spec, "run-2") != component_id
+    assert call["component"] == {
+        "properties": {"componentSpec": {**spec, "name": "Dynamic-Compiler-42", "version": "1"}}
+    }
 
 
 def test_register_rejects_unexpected_component_id() -> None:
     operations = types.SimpleNamespace(_component_registration=_Registration("/x/components/other/versions/1"))
     with pytest.raises(RuntimeError, match="invalid component ID"):
-        _dynamic_executor._register(operations, {"type": "pipeline", "jobs": {}}, "run-1")
+        _dynamic_executor._register(operations, {"type": "pipeline", "jobs": {}}, "dynamic-compiler")
 
 
-_TRACKING_ENV = {
-    "MLFLOW_TRACKING_URI": "azureml://region.api.azureml.ms/mlflow/v1.0/subscriptions/s/workspaces/a@p@AML?",
-    "MLFLOW_TRACKING_TOKEN": "run-token",
-    "MLFLOW_EXPERIMENT_ID": "exp-1",
-    "MLFLOW_RUN_ID": "run-1",
-}
+def test_executor_registers_without_run_history_environment(
+    flow: types.ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AZUREML_RUN_ID", "run-1")
+    monkeypatch.setenv("AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME", "dynamic-compiler")
+    for name in (
+        "MLFLOW_TRACKING_URI",
+        "MLFLOW_TRACKING_TOKEN",
+        "MLFLOW_EXPERIMENT_ID",
+        "MLFLOW_RUN_ID",
+        "AZUREML_RUN_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    registrations = _Registration()
+    uploads: List[str] = []
+
+    def resolve_code(name: str, jobs: Dict[str, Any], directories: List[Any]) -> None:
+        uploads.append(name)
+        for node in jobs.values():
+            node["component"]["code"] = "azureml://datastores/test/paths/uploaded/"
+        for directory in directories:
+            directory.cleanup()
+        directories.clear()
+
+    jobs = types.SimpleNamespace(_component_registration=registrations, _resolve_graph_code=resolve_code)
+    client = types.SimpleNamespace(beta=types.SimpleNamespace(jobs=jobs))
+    monkeypatch.setattr(_dynamic_executor, "_create_client", lambda: nullcontext(client))
+    settings = base64.urlsafe_b64encode(json.dumps(_SETTINGS).encode("utf-8")).decode("ascii")
+    _dynamic_executor.main([settings, "dynamic_flow", "fan_out", "2"])
+
+    assert uploads == ["fan_out-dynamic"]
+    [registration] = registrations.calls
+    spec = registration["component"]["properties"]["componentSpec"]
+    assert (registration["name"], registration["version"]) == ("dynamic-compiler", "1")
+    assert sorted(spec["jobs"]) == ["train", "train_2"]
+    for node in spec["jobs"].values():
+        assert node["component"]["code"] == "azureml://datastores/test/paths/uploaded/"
+        assert node["component"]["version"] == "1"
+    assert "Registered dynamic subgraph component: /x/components/dynamic-compiler/versions/1" in capsys.readouterr().out
 
 
-def _install_run_history(monkeypatch: pytest.MonkeyPatch, status: int) -> List[Any]:
-    for name, value in _TRACKING_ENV.items():
-        monkeypatch.setenv(name, value)
-    requests: List[Any] = []
-
-    class _Response:
-        def __enter__(self) -> Any:
-            return types.SimpleNamespace(status=status)
-
-        def __exit__(self, *_: Any) -> None:
-            return None
-
-    def urlopen(request: Any, timeout: float) -> Any:
-        requests.append(request)
-        if status != 200:
-            raise _dynamic_executor.HTTPError(request.full_url, status, "error", {}, None)  # type: ignore[arg-type]
-        return _Response()
-
-    monkeypatch.setattr(_dynamic_executor, "urlopen", urlopen)
-    return requests
-
-
-def test_run_history_property_is_patched_with_the_run_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests = _install_run_history(monkeypatch, 200)
-    _dynamic_executor._write_run_history({"azureml.pipelines.dynamicSubPipelineComponentId": "/x/1"})
-    [request] = requests
-    assert request.get_method() == "PATCH"
-    assert request.full_url == (
-        "https://region.api.azureml.ms/history/v1.0/subscriptions/s/workspaces/a@p@AML"
-        "/experimentids/exp-1/runs/run-1"
-    )
-    assert request.get_header("Authorization") == "Bearer run-token"
-    assert json.loads(request.data) == {
-        "runId": "run-1",
-        "properties": {"azureml.pipelines.dynamicSubPipelineComponentId": "/x/1"},
-    }
-
-
-def test_run_history_failure_and_missing_environment_raise(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_run_history(monkeypatch, 403)
-    with pytest.raises(RuntimeError, match="HTTP 403"):
-        _dynamic_executor._write_run_history({"key": "value"})
-    monkeypatch.delenv("MLFLOW_EXPERIMENT_ID")
-    with pytest.raises(RuntimeError, match="MLFLOW_EXPERIMENT_ID"):
-        _dynamic_executor._write_run_history({"key": "value"})
-    monkeypatch.delenv("MLFLOW_TRACKING_TOKEN")
-    with pytest.raises(RuntimeError, match="run token"):
-        _dynamic_executor._write_run_history({"key": "value"})
+@pytest.mark.parametrize("component_name", [None, ""])
+def test_executor_requires_service_component_name(
+    flow: types.ModuleType, monkeypatch: pytest.MonkeyPatch, component_name: Optional[str]
+) -> None:
+    monkeypatch.setenv("AZUREML_RUN_ID", "run-1")
+    if component_name is None:
+        monkeypatch.delenv("AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME", raising=False)
+    else:
+        monkeypatch.setenv("AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME", component_name)
+    settings = base64.urlsafe_b64encode(json.dumps(_SETTINGS).encode("utf-8")).decode("ascii")
+    with pytest.raises(RuntimeError, match="AZUREML_DYNAMIC_SUBPIPELINE_COMPONENT_NAME"):
+        _dynamic_executor.main([settings, "dynamic_flow", "fan_out", "2"])
