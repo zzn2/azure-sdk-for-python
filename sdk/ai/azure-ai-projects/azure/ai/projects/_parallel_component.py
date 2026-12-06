@@ -17,6 +17,7 @@ from .models import Output as _JobOutput
 if TYPE_CHECKING:
     from .dsl import Output
 
+
 @dataclass(frozen=True)
 class RunFunction:
     """Entry script for a parallel component, using the AzureML ``init()`` / ``run(mini_batch)`` contract.
