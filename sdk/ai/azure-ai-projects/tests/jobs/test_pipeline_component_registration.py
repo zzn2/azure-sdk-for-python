@@ -578,7 +578,11 @@ def _author_metadata_job(**metadata: Any) -> PipelineJob:
 
         Path(message).write_text("hello", encoding="utf-8")
 
-    @pipeline(default_compute=_COMPUTE, environment_image_reference=_IMAGE)
+    @pipeline(
+        default_compute=_COMPUTE,
+        environment_image_reference=_IMAGE,
+        user_assigned_identity_id="/subscriptions/test/identities/hello",
+    )
     def workflow():
         return {"message": hello_world().outputs.message}
 
