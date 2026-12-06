@@ -207,9 +207,7 @@ def _iter_pipeline_command_components(jobs: Dict[str, Any], prefix: str = "") ->
             yield from _iter_pipeline_command_components(component["jobs"], node_name)
 
 
-def _iter_pipeline_registration_nodes(
-    jobs: Dict[str, Any], prefix: str = ""
-) -> Iterator[Tuple[str, Dict[str, Any]]]:
+def _iter_pipeline_registration_nodes(jobs: Dict[str, Any], prefix: str = "") -> Iterator[Tuple[str, Dict[str, Any]]]:
     """Yield top-level Commands and all Parallels, which cannot be submitted anonymously."""
     for name, node in jobs.items():
         if not isinstance(node, dict) or "componentId" in node:

@@ -43,7 +43,8 @@ def _job(component=None, *, nested=False):
 
     @dsl.pipeline(**_DSL_RUNTIME)
     def outer(data: Input(type="uri_folder")):
-        return inner(data=data)
+        node = inner(data=data)
+        return {"results": node.outputs.results} if hasattr(node.outputs, "results") else None
 
     return (outer if nested else inner)(data=Input(type="uri_folder", path=_CODE))
 
@@ -135,6 +136,7 @@ def test_parallel_call_requires_pipeline_and_declared_input():
     with pytest.raises(RuntimeError, match="@pipeline"):
         score(data=Input(type="uri_folder", path=_CODE))
     with pytest.raises(TypeError, match="uri_folder"):
+
         @dsl.pipeline(**_DSL_RUNTIME)
         def wrong(data: str):
             score(data=data)
@@ -181,7 +183,8 @@ async def test_local_task_code_upload_and_content_version(monkeypatch, tmp_path,
     assert _command_component_versions(job.jobs, {}) != versions
     client = (
         AsyncAIProjectClient(_ENDPOINT, _AsyncCredential(), transport=_AsyncTransport([]))
-        if is_async else AIProjectClient(_ENDPOINT, _Credential(), transport=_Transport([]))
+        if is_async
+        else AIProjectClient(_ENDPOINT, _Credential(), transport=_Transport([]))
     )
     operations = client.beta.jobs
     events = []
@@ -206,12 +209,14 @@ async def test_local_task_code_upload_and_content_version(monkeypatch, tmp_path,
 
     monkeypatch.setattr(operations, "_resolve_asset_uri", resolve_async if is_async else resolve)
     monkeypatch.setattr(
-        operations._component_registration, "_register_command_component",
+        operations._component_registration,
+        "_register_command_component",
         register_async if is_async else register,
     )
     submission = (
         await operations._resolve_pipeline_code("parallel", job)
-        if is_async else operations._resolve_pipeline_code("parallel", job)
+        if is_async
+        else operations._resolve_pipeline_code("parallel", job)
     )
     assert events == ["upload", "register"]
     assert submission.jobs["score"]["componentId"] == _ID

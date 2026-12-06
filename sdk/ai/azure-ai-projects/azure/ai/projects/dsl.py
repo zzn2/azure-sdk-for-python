@@ -769,9 +769,7 @@ def parallel_run_function(
             "type": "parallel",
             "component": deepcopy(spec),
             "inputs": {input_name: {"job_input_type": "uri_folder", "uri": binding, "mode": input_mode}},
-            "outputs": {
-                key: {"job_output_type": "uri_file", "mode": mode} for key, mode in output_modes.items()
-            },
+            "outputs": {key: {"job_output_type": "uri_file", "mode": mode} for key, mode in output_modes.items()},
             "identity": {"type": "managed", "msi_resource_id": context.identity},
             "computeId": context.compute_id,
         }
@@ -787,7 +785,9 @@ def parallel_run_function(
         )
         if resources is not None:
             result.resources = resources
-        result.set_resources(instance_count=instance_count, instance_type=context.instance_type if resources is None else None)
+        result.set_resources(
+            instance_count=instance_count, instance_type=context.instance_type if resources is None else None
+        )
         return result
 
     return invoke
