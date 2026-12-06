@@ -94,7 +94,7 @@ def test_parallel_graph_and_node_settings():
             "type": "run_function",
             "code": _CODE,
             "entry_script": "score.py",
-            "environment": {"image": "example.azurecr.io/parallel:1"},
+            "environment": "example.azurecr.io/parallel:1",
             "program_arguments": "--prefix hello",
             "append_row_to": "${{outputs.results}}",
         },
