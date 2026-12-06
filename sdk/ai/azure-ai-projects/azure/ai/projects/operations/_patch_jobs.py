@@ -56,6 +56,7 @@ from ._job_helper import (
     _version_submission_components,
     _content_hash,
     _iter_pipeline_command_components,
+    _iter_pipeline_registration_nodes,
     _get_sorted_streamable_logs,
     _incremental_print,
     _wait_before_polling,
@@ -270,9 +271,10 @@ class JobsOperations(_GeneratedJobsOps):
         try:
             resolved_code: Dict[str, str] = {}
             for node_name, component in _iter_pipeline_command_components(jobs):
-                if not isinstance(component.get("code"), str):
+                code_container = component["task"] if component.get("type") == "parallel" else component
+                if not isinstance(code_container.get("code"), str):
                     continue
-                code = component["code"]
+                code = code_container["code"]
                 if code not in resolved_code:
                     _logger.debug(
                         "[PipelineJobCode] Resolving code for PipelineJob '%s', node '%s'.",
@@ -280,7 +282,7 @@ class JobsOperations(_GeneratedJobsOps):
                         node_name,
                     )
                     resolved_code[code] = self._resolve_asset_uri(code, _PIPELINE_COMPONENT_CODE_ASSET)
-                component["code"] = resolved_code[code]
+                code_container["code"] = resolved_code[code]
             return resolved_code
         finally:
             _logger.debug(
@@ -317,12 +319,8 @@ class JobsOperations(_GeneratedJobsOps):
 
         submission = PipelineJob(deepcopy(job.as_dict(exclude_readonly=True)))
         _version_submission_components(submission.jobs or {}, component_versions)
-        for node in (submission.jobs or {}).values():
-            if not isinstance(node, dict) or node.get("type") != "command" or "componentId" in node:
-                continue
-            component = node.get("component")
-            if not isinstance(component, dict):
-                continue
+        for _, node in _iter_pipeline_registration_nodes(submission.jobs or {}):
+            component = node["component"]
             resource: Dict[str, Any] = {"componentSpec": component}
             if isinstance(component.get("properties"), dict):
                 # The backend reads markers such as azureml.pipelines.dynamic from resource properties.
