@@ -2472,7 +2472,9 @@ def test_dsl_command_component_maps_azure_ml_metadata_to_component_spec() -> Non
         ({"distribution": {"type": "pytorch"}}, "distribution"),
     ],
 )
-def test_dsl_command_component_rejects_environment_invalid_image_and_distribution(unsupported: dict, message: str) -> None:
+def test_dsl_command_component_rejects_environment_invalid_image_and_distribution(
+    unsupported: dict, message: str
+) -> None:
     with pytest.raises(ValueError, match=message):
         dsl.command_component(**unsupported)
 
