@@ -2465,12 +2465,13 @@ def test_dsl_command_component_maps_azure_ml_metadata_to_component_spec() -> Non
 @pytest.mark.parametrize(
     "unsupported, message",
     [
-        ({"environment": "azureml:train-env:1"}, "environment_image_reference"),
-        ({"environment": {"image": "example.azurecr.io/other:latest"}}, "environment_image_reference"),
+        ({"environment": {"image": "example.azurecr.io/other:latest"}}, "container image reference string"),
+        ({"environment": SimpleNamespace(image="example.azurecr.io/other:latest")}, "container image reference"),
+        ({"environment": " "}, "container image reference string"),
         ({"distribution": {"type": "pytorch"}}, "distribution"),
     ],
 )
-def test_dsl_command_component_rejects_environment_and_distribution(unsupported: dict, message: str) -> None:
+def test_dsl_command_component_rejects_non_image_environment_and_distribution(unsupported: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         dsl.command_component(**unsupported)
 
@@ -2479,6 +2480,50 @@ def test_dsl_command_component_rejects_environment_and_distribution(unsupported:
         @dsl.component(**unsupported)
         def write(text: str) -> None:
             print(text)
+
+
+def test_dsl_command_component_environment_overrides_pipeline_image_per_component() -> None:
+    @dsl.component(environment="example.azurecr.io/prep:1")
+    def prep(text: str) -> None:
+        print(text)
+
+    @dsl.command_component(environment="example.azurecr.io/train:2")
+    def train(text: str) -> None:
+        print(text)
+
+    @dsl.component
+    def plain(text: str) -> None:
+        print(text)
+
+    @dsl.pipeline(**_DSL_RUNTIME)
+    def inner(text: str):
+        prep(text=text)
+        plain(text=text)
+
+    @dsl.pipeline(**_DSL_RUNTIME)
+    def workflow(text: str):
+        prep(text=text)
+        prep(text=text)
+        train(text=text)
+        plain(text=text)
+        inner(text=text)
+
+    job = workflow(text="hello")
+    try:
+        nodes = job.as_dict()["jobs"]
+        images = {name: node["component"]["environment"]["image"] for name, node in nodes.items() if name != "inner"}
+        assert images == {
+            "prep": "example.azurecr.io/prep:1",
+            "prep_2": "example.azurecr.io/prep:1",
+            "train": "example.azurecr.io/train:2",
+            "plain": _DSL_RUNTIME["environment_image_reference"],
+        }
+        nested = nodes["inner"]["component"]["jobs"]
+        assert nested["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
+        assert nested["plain"]["component"]["environment"]["image"] == _DSL_RUNTIME["environment_image_reference"]
+    finally:
+        for directory in job._component_code_dirs:
+            directory.cleanup()
 
 
 def test_dsl_command_component_resources_default_each_node_and_nodes_override() -> None:

@@ -612,3 +612,13 @@ def test_component_name_without_version_still_derives_content_version(monkeypatc
     assert re.fullmatch(r"[0-9a-f]{16}", named.versions[0])
     assert re.fullmatch(r"[0-9a-f]{16}", renamed.versions[0])
     assert named.versions != renamed.versions
+
+
+def test_component_environment_is_registered_and_changes_content_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    default = _submit_job(_author_metadata_job(), monkeypatch)
+    custom = _submit_job(_author_metadata_job(environment="example.azurecr.io/custom:1"), monkeypatch)
+    assert default.registrations[0]["properties"]["componentSpec"]["environment"] == {"image": _IMAGE}
+    assert custom.registrations[0]["properties"]["componentSpec"]["environment"] == {
+        "image": "example.azurecr.io/custom:1"
+    }
+    assert custom.versions != default.versions

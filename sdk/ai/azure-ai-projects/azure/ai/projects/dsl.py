@@ -230,6 +230,7 @@ class _PipelineContext:
         pipeline_context: Optional["_PipelineContext"] = None,
         is_dynamic: bool = False,
         display_name: Optional[str] = None,
+        image: Optional[str] = None,
     ) -> SimpleNamespace:
         name = func.__name__
         suffix = 2
@@ -307,7 +308,7 @@ class _PipelineContext:
             job = CommandJob(
                 command=command,
                 code=code_dir.name,
-                environment_image_reference=self.image,
+                environment_image_reference=image or self.image,
                 compute=self.compute_id,
                 user_assigned_identity_id=self.identity,
                 resources=(
@@ -537,7 +538,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Any = None,
+    environment: Optional[str] = None,
     distribution: Any = None,
 ) -> Callable[..., SimpleNamespace]: ...
 
@@ -554,7 +555,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Any = None,
+    environment: Optional[str] = None,
     distribution: Any = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]: ...
 
@@ -570,7 +571,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Any = None,
+    environment: Optional[str] = None,
     distribution: Any = None,
 ) -> Union[Callable[..., SimpleNamespace], Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]]:
     """Decorate a Python function to create a command node when invoked inside a pipeline.
@@ -613,20 +614,25 @@ def component(
         ``node.set_resources(**resources)`` for a dictionary. ``node.set_resources(...)`` on a node
         still overrides them.
     :paramtype resources: ~azure.ai.projects.models.JobResourceConfiguration or dict[str, any] or None
-    :keyword environment: Not supported; Foundry runs every component with the pipeline's
-        ``environment_image_reference``. Any value other than None raises ValueError.
-    :paramtype environment: any
+    :keyword environment: Container image reference of the component, such as
+        ``"mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04"``. Each node created from the component
+        runs in this image instead of the pipeline's ``environment_image_reference``, and the image is
+        part of the registered component spec. Defaults to None, which uses the pipeline's image. Only
+        image reference strings are supported; any other value, such as an azure-ai-ml ``Environment``
+        object or a dictionary, raises ValueError.
+    :paramtype environment: str or None
     :keyword distribution: Not supported. Any value other than None raises ValueError.
     :paramtype distribution: any
     :return: A callable that adds the function as a pipeline node.
     :rtype: callable
-    :raises ValueError: If ``environment`` or ``distribution`` is set.
+    :raises ValueError: If ``environment`` is not an image reference string or ``distribution`` is set.
     """
     _check_display_name(display_name)
-    if environment is not None:
+    if environment is not None and (not isinstance(environment, str) or not environment.strip()):
         raise ValueError(
-            "Component environment is not supported; Foundry uses the single pipeline-level image set by "
-            "@pipeline(environment_image_reference=...)."
+            "Component environment must be a container image reference string, such as "
+            "'mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04'; azure-ai-ml Environment objects, "
+            "environment assets, and dictionaries are not supported."
         )
     if distribution is not None:
         raise ValueError("Component distribution is not supported for Foundry command components.")
@@ -661,7 +667,15 @@ def component(
                 raise RuntimeError(f"Component '{source_func.__name__}' must be called inside a @pipeline function.")
             bound = input_signature.bind(**kwargs)
             bound.apply_defaults()
-            node = context.add(source_func, inputs, outputs, dict(bound.arguments), source, display_name=display_name)
+            node = context.add(
+                source_func,
+                inputs,
+                outputs,
+                dict(bound.arguments),
+                source,
+                display_name=display_name,
+                image=environment,
+            )
             node._graph_node["component"].update(deepcopy(component_fields))  # pylint: disable=protected-access
             if isinstance(resources, JobResourceConfiguration):
                 node.resources = JobResourceConfiguration(deepcopy(resources.as_dict()))
