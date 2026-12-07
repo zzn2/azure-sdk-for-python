@@ -51,7 +51,6 @@ _ENDPOINT = "https://fake-account.services.ai.azure.com/api/projects/fake-projec
 _COMPUTE = "/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/test/computes/cpu"
 _DSL_RUNTIME = {
     "default_compute": _COMPUTE,
-    "environment_image_reference": "example.azurecr.io/train:latest",
     "user_assigned_identity_id": "/subscriptions/test/identities/hello",
     "instance_type": "Singularity.D4_v3",
 }
@@ -1025,7 +1024,6 @@ async def test_pipeline_jobs_async_create_get_and_list() -> None:
 
 def _dsl_job(monkeypatch: pytest.MonkeyPatch, sample_name: str = "sample_pipeline_dsl.py") -> PipelineJob:
     monkeypatch.setenv("JOB_COMPUTE_ID", _COMPUTE)
-    monkeypatch.setenv("JOB_ENVIRONMENT_IMAGE", "example.azurecr.io/train:latest")
     monkeypatch.setenv("JOB_NODE_UAI_RESOURCE_ID", "/subscriptions/test/identities/hello")
     monkeypatch.setenv("JOB_INSTANCE_TYPE", "Singularity.D4_v3")
     sample = runpy.run_path(str(Path(__file__).resolve().parents[2] / "samples" / "jobs" / sample_name))
@@ -1034,7 +1032,6 @@ def _dsl_job(monkeypatch: pytest.MonkeyPatch, sample_name: str = "sample_pipelin
 
 def _source_dsl_job(monkeypatch: pytest.MonkeyPatch, *, nested: bool = False) -> PipelineJob:
     monkeypatch.setenv("JOB_COMPUTE_ID", _COMPUTE)
-    monkeypatch.setenv("JOB_ENVIRONMENT_IMAGE", "example.azurecr.io/train:latest")
     monkeypatch.setenv("JOB_NODE_UAI_RESOURCE_ID", "/subscriptions/test/identities/hello")
     monkeypatch.setenv("JOB_INSTANCE_TYPE", "Singularity.D4_v3")
     sample = Path(__file__).resolve().parents[2] / "samples" / "jobs" / "pipeline_source"
@@ -1451,7 +1448,7 @@ def _assert_dsl_request(requests: list[HttpRequest], uploaded: dict[str, str]) -
                         "version": "1",
                         "type": "command",
                         "command": 'python component.py "${{inputs.text}}" "${{outputs.message}}"',
-                        "environment": {"image": "example.azurecr.io/train:latest"},
+                        "environment": {"image": dsl._DEFAULT_IMAGE},
                         "inputs": {"text": {"type": "string"}},
                         "outputs": {"message": {"type": "uri_file"}},
                         "code": uploaded["produce"],
@@ -1468,7 +1465,7 @@ def _assert_dsl_request(requests: list[HttpRequest], uploaded: dict[str, str]) -
                         "version": "1",
                         "type": "command",
                         "command": 'python component.py "${{inputs.message}}" "${{outputs.receipt}}"',
-                        "environment": {"image": "example.azurecr.io/train:latest"},
+                        "environment": {"image": dsl._DEFAULT_IMAGE},
                         "inputs": {"message": {"type": "uri_file"}},
                         "outputs": {"receipt": {"type": "uri_file"}},
                         "code": uploaded["consume"],
@@ -1669,7 +1666,6 @@ def test_dsl_sends_only_the_resources_it_was_given(
 
     settings = {
         "default_compute": default_compute,
-        "environment_image_reference": "example.azurecr.io/train:latest",
         "user_assigned_identity_id": "/subscriptions/test/identities/hello",
     }
     if instance_type is not None:
@@ -1700,7 +1696,6 @@ def test_dsl_node_runtime_settings_write_through_to_graph() -> None:
 
     @dsl.pipeline(
         default_compute=vc,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -1915,7 +1910,6 @@ def test_dsl_repeated_component_calls_get_distinct_nodes() -> None:
 
     @dsl.pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -1954,7 +1948,6 @@ def test_dsl_typed_primitives_and_remote_file_input(tmp_path: Path) -> None:
 
     @dsl.pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -2027,7 +2020,6 @@ def test_dsl_folder_handoff_with_pipeline_file_input_and_output(tmp_path: Path) 
 
     @dsl.pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -2080,7 +2072,6 @@ def test_dsl_rejects_unsupported_module_globals_and_outside_calls() -> None:
 
     @dsl.pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -2333,7 +2324,6 @@ def test_dsl_source_runner_converts_primitive_ports(tmp_path: Path, monkeypatch:
 
     @dsl.pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference="example.azurecr.io/train:latest",
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -2485,7 +2475,7 @@ def test_dsl_command_component_rejects_environment_invalid_image_and_distributio
             print(text)
 
 
-def test_dsl_command_component_image_overrides_pipeline_image_per_component() -> None:
+def test_dsl_command_component_image_overrides_sdk_default_image_per_component() -> None:
     @dsl.component(environment_image_reference="example.azurecr.io/prep:1")
     def prep(text: str) -> None:
         print(text)
@@ -2519,64 +2509,19 @@ def test_dsl_command_component_image_overrides_pipeline_image_per_component() ->
             "prep": "example.azurecr.io/prep:1",
             "prep_2": "example.azurecr.io/prep:1",
             "train": "example.azurecr.io/train:2",
-            "plain": _DSL_RUNTIME["environment_image_reference"],
+            "plain": "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66",
         }
         nested = nodes["inner"]["component"]["jobs"]
         assert nested["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
-        assert nested["plain"]["component"]["environment"]["image"] == _DSL_RUNTIME["environment_image_reference"]
+        assert nested["plain"]["component"]["environment"]["image"] == dsl._DEFAULT_IMAGE
     finally:
         for directory in job._component_code_dirs:
             directory.cleanup()
 
 
-def test_dsl_pipeline_without_image_builds_when_every_component_sets_one() -> None:
-    @dsl.component(environment_image_reference="example.azurecr.io/prep:1")
-    def prep(text: str) -> None:
-        print(text)
-
-    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "environment_image_reference"}
-
-    @dsl.pipeline(**runtime)
-    def inner(text: str):
-        prep(text=text)
-
-    @dsl.pipeline(**runtime)
-    def workflow(text: str):
-        prep(text=text)
-        inner(text=text)
-
-    job = workflow(text="hello")
-    try:
-        nodes = job.as_dict()["jobs"]
-        assert nodes["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
-        nested = nodes["inner"]["component"]["jobs"]
-        assert nested["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
-    finally:
-        for directory in job._component_code_dirs:
-            directory.cleanup()
-
-
-@pytest.mark.parametrize("nested", [False, True])
-def test_dsl_command_node_without_any_image_raises(nested: bool) -> None:
-    @dsl.component
-    def plain(text: str) -> None:
-        print(text)
-
-    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "environment_image_reference"}
-
-    @dsl.pipeline(**runtime)
-    def inner(text: str):
-        plain(text=text)
-
-    @dsl.pipeline(**_DSL_RUNTIME if nested else runtime)
-    def workflow(text: str):
-        if nested:
-            inner(text=text)
-        else:
-            plain(text=text)
-
-    with pytest.raises(ValueError, match=r"Component 'plain' has no container image; set @component"):
-        workflow(text="hello")
+def test_dsl_pipeline_rejects_environment_image_reference() -> None:
+    with pytest.raises(TypeError, match="environment_image_reference"):
+        dsl.pipeline(**_DSL_RUNTIME, environment_image_reference="example.azurecr.io/train:latest")  # type: ignore[call-arg]
 
 
 def test_dsl_command_component_resources_default_each_node_and_nodes_override() -> None:

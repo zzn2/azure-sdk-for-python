@@ -20,7 +20,7 @@ from azure.ai.projects.dsl import Output, dynamic, pipeline
 
 _COMPUTE = "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/virtualClusters/vc"
 _IDENTITY = "/subscriptions/test/identities/dynamic"
-_IMAGE = "example.azurecr.io/dynamic:latest"
+_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
 _SETTINGS = {"compute_id": _COMPUTE, "identity": _IDENTITY, "image": _IMAGE, "instance_type": "Singularity.D4_v3"}
 
 _FLOW = f"""
@@ -56,7 +56,6 @@ def creates_nothing(shards: int) -> None:
 
 @pipeline(
     default_compute={_COMPUTE!r},
-    environment_image_reference={_IMAGE!r},
     user_assigned_identity_id={_IDENTITY!r},
     instance_type="Singularity.D4_v3",
 )
@@ -91,6 +90,7 @@ def test_dynamic_node_runs_executor_with_inherited_settings_and_marker(flow: typ
     try:
         node = job.jobs["fan_out"]
         assert node["component"]["properties"] == {"azureml.pipelines.dynamic": "true"}
+        assert node["component"]["environment"] == {"image": _IMAGE}
         assert node["inputs"] == {"shards": {"job_input_type": "literal", "value": "${{parent.inputs.shards}}"}}
         assert node["component"]["inputs"] == {"shards": {"type": "integer"}}
         assert node["component"]["outputs"] == {}
@@ -113,15 +113,6 @@ def test_dynamic_rejects_outputs_and_calls_outside_pipeline(flow: types.ModuleTy
 
     with pytest.raises(RuntimeError, match="inside a @pipeline"):
         flow.fan_out(shards=2)
-
-
-def test_dynamic_node_without_pipeline_image_raises(flow: types.ModuleType) -> None:
-    @pipeline(default_compute=_COMPUTE, user_assigned_identity_id=_IDENTITY)
-    def workflow(shards: int):
-        flow.fan_out(shards=shards)
-
-    with pytest.raises(ValueError, match="Dynamic function 'fan_out' has no container image"):
-        workflow(shards=1)
 
 
 def test_executor_fans_out_from_resolved_input(flow: types.ModuleType) -> None:

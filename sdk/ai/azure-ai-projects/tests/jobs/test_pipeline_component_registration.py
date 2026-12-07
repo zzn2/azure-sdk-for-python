@@ -44,7 +44,7 @@ from test_pipeline_jobs import (
 
 _SURFACES = ("pipeline_jobs", "beta.jobs")
 _JOB_NAME = "hello-world"
-_IMAGE = "example.azurecr.io/train:latest"
+_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
 # Fixture only: the returned physical-workspace ID must remain opaque.
 _COMPONENT_ID = (
     "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/"
@@ -61,7 +61,6 @@ def _author_job() -> PipelineJob:
 
     @pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference=_IMAGE,
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -527,7 +526,6 @@ def _author_greeting_job(greeting: str) -> PipelineJob:
 
     @pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference=_IMAGE,
         user_assigned_identity_id="/subscriptions/test/identities/hello",
         instance_type="Singularity.D4_v3",
     )
@@ -580,7 +578,6 @@ def _author_metadata_job(**metadata: Any) -> PipelineJob:
 
     @pipeline(
         default_compute=_COMPUTE,
-        environment_image_reference=_IMAGE,
         user_assigned_identity_id="/subscriptions/test/identities/hello",
     )
     def workflow():
