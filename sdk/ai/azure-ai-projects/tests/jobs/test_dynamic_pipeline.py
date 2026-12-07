@@ -115,6 +115,15 @@ def test_dynamic_rejects_outputs_and_calls_outside_pipeline(flow: types.ModuleTy
         flow.fan_out(shards=2)
 
 
+def test_dynamic_node_without_pipeline_image_raises(flow: types.ModuleType) -> None:
+    @pipeline(default_compute=_COMPUTE, user_assigned_identity_id=_IDENTITY)
+    def workflow(shards: int):
+        flow.fan_out(shards=shards)
+
+    with pytest.raises(ValueError, match="Dynamic function 'fan_out' has no container image"):
+        workflow(shards=1)
+
+
 def test_executor_fans_out_from_resolved_input(flow: types.ModuleType) -> None:
     spec = _compile(flow, "fan_out", "3")
     assert spec["type"] == "pipeline"

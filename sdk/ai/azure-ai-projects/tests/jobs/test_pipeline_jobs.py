@@ -2529,6 +2529,56 @@ def test_dsl_command_component_image_overrides_pipeline_image_per_component() ->
             directory.cleanup()
 
 
+def test_dsl_pipeline_without_image_builds_when_every_component_sets_one() -> None:
+    @dsl.component(environment_image_reference="example.azurecr.io/prep:1")
+    def prep(text: str) -> None:
+        print(text)
+
+    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "environment_image_reference"}
+
+    @dsl.pipeline(**runtime)
+    def inner(text: str):
+        prep(text=text)
+
+    @dsl.pipeline(**runtime)
+    def workflow(text: str):
+        prep(text=text)
+        inner(text=text)
+
+    job = workflow(text="hello")
+    try:
+        nodes = job.as_dict()["jobs"]
+        assert nodes["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
+        nested = nodes["inner"]["component"]["jobs"]
+        assert nested["prep"]["component"]["environment"]["image"] == "example.azurecr.io/prep:1"
+    finally:
+        for directory in job._component_code_dirs:
+            directory.cleanup()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_dsl_command_node_without_any_image_raises(nested: bool) -> None:
+    @dsl.component
+    def plain(text: str) -> None:
+        print(text)
+
+    runtime = {key: value for key, value in _DSL_RUNTIME.items() if key != "environment_image_reference"}
+
+    @dsl.pipeline(**runtime)
+    def inner(text: str):
+        plain(text=text)
+
+    @dsl.pipeline(**_DSL_RUNTIME if nested else runtime)
+    def workflow(text: str):
+        if nested:
+            inner(text=text)
+        else:
+            plain(text=text)
+
+    with pytest.raises(ValueError, match=r"Component 'plain' has no container image; set @component"):
+        workflow(text="hello")
+
+
 def test_dsl_command_component_resources_default_each_node_and_nodes_override() -> None:
     premium = {"AISuperComputer": {"SLATier": "Premium"}}
 
