@@ -4,7 +4,7 @@
 # ------------------------------------
 """Submit a two-component PipelineJob that snapshots local helper modules.
 
-Nodes run in the SDK default image, which includes azure-ai-projects.
+Nodes run in their component's environment_image_reference or the default Python image.
 The nodes target a Singularity virtual cluster, so each one sets the
 AISuperComputer SLATier explicitly; the SDK sends resources as given.
 Running this file uploads one Code folder and submits a live pipeline job.

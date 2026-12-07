@@ -9,7 +9,8 @@ The ``fan_out`` step is a ``@dynamic`` function: when its node runs, it reads th
 those nodes in place of the dynamic node.
 
 Set FOUNDRY_PROJECT_ENDPOINT, JOB_COMPUTE_ID, JOB_NODE_UAI_RESOURCE_ID, and JOB_INSTANCE_TYPE
-before running. Nodes run in the SDK default image, which provides ``azure-ai-projects``; the user-assigned
+before running. The dynamic node runs in the SDK dynamic image, which provides ``azure-ai-projects``. Other
+nodes use their component's ``environment_image_reference`` or the default Python image; the user-assigned
 identity must be able to register components in the project. Running this sample uploads
 this folder as a Code asset and submits a live pipeline job.
 """

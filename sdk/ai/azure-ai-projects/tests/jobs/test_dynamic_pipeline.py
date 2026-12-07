@@ -20,7 +20,8 @@ from azure.ai.projects.dsl import Output, dynamic, pipeline
 
 _COMPUTE = "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/virtualClusters/vc"
 _IDENTITY = "/subscriptions/test/identities/dynamic"
-_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
+_IMAGE = "mcr.microsoft.com/mirror/docker/library/python:3.11-slim"
+_DYNAMIC_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
 _SETTINGS = {"compute_id": _COMPUTE, "identity": _IDENTITY, "image": _IMAGE, "instance_type": "Singularity.D4_v3"}
 
 _FLOW = f"""
@@ -29,6 +30,11 @@ from azure.ai.projects.dsl import component, dynamic, pipeline
 
 @component(code=".")
 def train(shard: int) -> None:
+    print(shard)
+
+
+@component(code=".", environment_image_reference="example.azurecr.io/custom:1")
+def custom(shard: int) -> None:
     print(shard)
 
 
@@ -47,6 +53,12 @@ def forward(shards: int) -> None:
 def returns_value(shards: int):
     train(shard=shards)
     return {{"shards": shards}}
+
+
+@dynamic
+def mixed(shards: int) -> None:
+    train(shard=shards)
+    custom(shard=shards)
 
 
 @dynamic
@@ -90,7 +102,7 @@ def test_dynamic_node_runs_executor_with_inherited_settings_and_marker(flow: typ
     try:
         node = job.jobs["fan_out"]
         assert node["component"]["properties"] == {"azureml.pipelines.dynamic": "true"}
-        assert node["component"]["environment"] == {"image": _IMAGE}
+        assert node["component"]["environment"] == {"image": _DYNAMIC_IMAGE}
         assert node["inputs"] == {"shards": {"job_input_type": "literal", "value": "${{parent.inputs.shards}}"}}
         assert node["component"]["inputs"] == {"shards": {"type": "integer"}}
         assert node["component"]["outputs"] == {}
@@ -126,6 +138,12 @@ def test_executor_fans_out_from_resolved_input(flow: types.ModuleType) -> None:
         assert leaf["component"]["environment"] == {"image": _IMAGE}
         assert leaf["identity"] == {"type": "managed", "msi_resource_id": _IDENTITY}
         assert "properties" not in leaf["component"]
+
+
+def test_executor_created_components_use_own_image_or_plain_default(flow: types.ModuleType) -> None:
+    jobs = _compile(flow, "mixed", "1")["jobs"]
+    assert jobs["train"]["component"]["environment"] == {"image": _IMAGE}
+    assert jobs["custom"]["component"]["environment"] == {"image": "example.azurecr.io/custom:1"}
 
 
 def test_executor_restages_staged_snapshot_containing_runner(flow: types.ModuleType, tmp_path: Path) -> None:

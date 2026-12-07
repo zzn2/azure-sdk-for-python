@@ -37,8 +37,10 @@ __all__ = ["Output", "RunFunction", "component", "dynamic", "parallel_run_functi
 
 _DYNAMIC_PROPERTY = "azureml.pipelines.dynamic"
 _DYNAMIC_EXECUTOR_MODULE = "azure.ai.projects._dynamic_executor"
-# Image used by command components without their own environment_image_reference and by dynamic nodes.
-_DEFAULT_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
+# Image used by command components without their own environment_image_reference.
+_DEFAULT_IMAGE = "mcr.microsoft.com/mirror/docker/library/python:3.11-slim"
+# Image used by dynamic nodes; the dynamic executor needs azure-ai-projects installed.
+_DYNAMIC_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
 
 
 @dataclass(frozen=True)
@@ -310,7 +312,7 @@ class _PipelineContext:
             job = CommandJob(
                 command=command,
                 code=code_dir.name,
-                environment_image_reference=image or self.image,
+                environment_image_reference=image or (_DYNAMIC_IMAGE if is_dynamic else self.image),
                 compute=self.compute_id,
                 user_assigned_identity_id=self.identity,
                 resources=(
@@ -622,7 +624,7 @@ def component(
     :keyword environment_image_reference: Container image reference of the component, such as
         ``"mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04"``. Each node created from the component
         runs in this image, and the image is part of the registered component spec. Defaults to None,
-        which uses the SDK default image ``foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66``.
+        which uses the SDK default image ``mcr.microsoft.com/mirror/docker/library/python:3.11-slim``.
     :paramtype environment_image_reference: str or None
     :keyword environment: Not supported. Any value other than None raises ValueError; use
         ``environment_image_reference`` with a container image reference instead.
@@ -724,9 +726,10 @@ def dynamic(
     Calling it inside a ``@pipeline`` adds a dynamic command node. When that node runs, the
     function is called with the node's resolved inputs; each input's ``result()`` returns its
     value. Components the function calls become a Pipeline component that the service runs in
-    place of the dynamic node. The dynamic node runs in the SDK default image, which provides
+    place of the dynamic node. The dynamic node runs in
+    ``foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66``, which provides
     ``azure-ai-projects``. Components it calls use their own ``environment_image_reference`` or the
-    SDK default image, and inherit the enclosing pipeline's compute, identity, and instance type.
+    SDK default image ``mcr.microsoft.com/mirror/docker/library/python:3.11-slim``, and inherit the enclosing pipeline's compute, identity, and instance type.
 
     The ``code`` directory is snapshotted and must contain the function and the components it
     calls.
