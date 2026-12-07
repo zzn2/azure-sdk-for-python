@@ -538,7 +538,8 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Optional[str] = None,
+    environment_image_reference: Optional[str] = None,
+    environment: Any = None,
     distribution: Any = None,
 ) -> Callable[..., SimpleNamespace]: ...
 
@@ -555,7 +556,8 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Optional[str] = None,
+    environment_image_reference: Optional[str] = None,
+    environment: Any = None,
     distribution: Any = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]: ...
 
@@ -571,7 +573,8 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
-    environment: Optional[str] = None,
+    environment_image_reference: Optional[str] = None,
+    environment: Any = None,
     distribution: Any = None,
 ) -> Union[Callable[..., SimpleNamespace], Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]]:
     """Decorate a Python function to create a command node when invoked inside a pipeline.
@@ -614,25 +617,30 @@ def component(
         ``node.set_resources(**resources)`` for a dictionary. ``node.set_resources(...)`` on a node
         still overrides them.
     :paramtype resources: ~azure.ai.projects.models.JobResourceConfiguration or dict[str, any] or None
-    :keyword environment: Container image reference of the component, such as
+    :keyword environment_image_reference: Container image reference of the component, such as
         ``"mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04"``. Each node created from the component
         runs in this image instead of the pipeline's ``environment_image_reference``, and the image is
-        part of the registered component spec. Defaults to None, which uses the pipeline's image. Only
-        image reference strings are supported; any other value, such as an azure-ai-ml ``Environment``
-        object or a dictionary, raises ValueError.
-    :paramtype environment: str or None
+        part of the registered component spec. Defaults to None, which uses the pipeline's image.
+    :paramtype environment_image_reference: str or None
+    :keyword environment: Not supported. Any value other than None raises ValueError; use
+        ``environment_image_reference`` with a container image reference instead.
+    :paramtype environment: any
     :keyword distribution: Not supported. Any value other than None raises ValueError.
     :paramtype distribution: any
     :return: A callable that adds the function as a pipeline node.
     :rtype: callable
-    :raises ValueError: If ``environment`` is not an image reference string or ``distribution`` is set.
+    :raises ValueError: If ``environment_image_reference`` is not a non-empty string, or ``environment`` or
+        ``distribution`` is set.
     """
     _check_display_name(display_name)
-    if environment is not None and (not isinstance(environment, str) or not environment.strip()):
+    if environment_image_reference is not None and (
+        not isinstance(environment_image_reference, str) or not environment_image_reference.strip()
+    ):
+        raise ValueError("Component environment_image_reference must be a non-empty container image reference string.")
+    if environment is not None:
         raise ValueError(
-            "Component environment must be a container image reference string, such as "
-            "'mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04'; azure-ai-ml Environment objects, "
-            "environment assets, and dictionaries are not supported."
+            "Component environment is not supported for Foundry command components; use "
+            "environment_image_reference='<container image reference>' instead."
         )
     if distribution is not None:
         raise ValueError("Component distribution is not supported for Foundry command components.")
@@ -674,7 +682,7 @@ def component(
                 dict(bound.arguments),
                 source,
                 display_name=display_name,
-                image=environment,
+                image=environment_image_reference,
             )
             node._graph_node["component"].update(deepcopy(component_fields))  # pylint: disable=protected-access
             if isinstance(resources, JobResourceConfiguration):

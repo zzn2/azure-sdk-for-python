@@ -2465,13 +2465,14 @@ def test_dsl_command_component_maps_azure_ml_metadata_to_component_spec() -> Non
 @pytest.mark.parametrize(
     "unsupported, message",
     [
-        ({"environment": {"image": "example.azurecr.io/other:latest"}}, "container image reference string"),
-        ({"environment": SimpleNamespace(image="example.azurecr.io/other:latest")}, "container image reference"),
-        ({"environment": " "}, "container image reference string"),
+        ({"environment": "example.azurecr.io/other:latest"}, "environment_image_reference="),
+        ({"environment": SimpleNamespace(image="example.azurecr.io/other:latest")}, "environment_image_reference="),
+        ({"environment_image_reference": {"image": "example.azurecr.io/other:latest"}}, "non-empty container image"),
+        ({"environment_image_reference": " "}, "non-empty container image"),
         ({"distribution": {"type": "pytorch"}}, "distribution"),
     ],
 )
-def test_dsl_command_component_rejects_non_image_environment_and_distribution(unsupported: dict, message: str) -> None:
+def test_dsl_command_component_rejects_environment_invalid_image_and_distribution(unsupported: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         dsl.command_component(**unsupported)
 
@@ -2482,12 +2483,12 @@ def test_dsl_command_component_rejects_non_image_environment_and_distribution(un
             print(text)
 
 
-def test_dsl_command_component_environment_overrides_pipeline_image_per_component() -> None:
-    @dsl.component(environment="example.azurecr.io/prep:1")
+def test_dsl_command_component_image_overrides_pipeline_image_per_component() -> None:
+    @dsl.component(environment_image_reference="example.azurecr.io/prep:1")
     def prep(text: str) -> None:
         print(text)
 
-    @dsl.command_component(environment="example.azurecr.io/train:2")
+    @dsl.command_component(environment_image_reference="example.azurecr.io/train:2")
     def train(text: str) -> None:
         print(text)
 
