@@ -12,11 +12,23 @@ import sys
 import types
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from azure.ai.projects import _dynamic_executor
+from azure.ai.projects import AIProjectClient, _dynamic_executor
+from azure.ai.projects.aio import AIProjectClient as AsyncAIProjectClient
 from azure.ai.projects.dsl import Output, dynamic, pipeline
+
+from test_pipeline_jobs import (
+    _AsyncCredential,
+    _AsyncTransport,
+    _Credential,
+    _ENDPOINT,
+    _Transport,
+    _registered_component_id,
+    _response,
+)
 
 _COMPUTE = "/subscriptions/test/resourceGroups/test/providers/Microsoft.MachineLearningServices/virtualClusters/vc"
 _IDENTITY = "/subscriptions/test/identities/dynamic"
@@ -102,6 +114,45 @@ def test_dynamic_node_runs_executor_with_inherited_settings_and_marker(flow: typ
     finally:
         for directory in job._component_code_dirs:
             directory.cleanup()
+
+
+@pytest.mark.parametrize("surface", ["pipeline_jobs", "beta.jobs"])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_dynamic_submission_preserves_registered_component_definition(
+    flow: types.ModuleType, monkeypatch: pytest.MonkeyPatch, surface: str, is_async: bool
+) -> None:
+    job = flow.workflow(shards=3)
+    transport = _AsyncTransport([_response("Pipeline")]) if is_async else _Transport([_response("Pipeline")])
+    client = (
+        AsyncAIProjectClient(_ENDPOINT, _AsyncCredential(), transport=transport)
+        if is_async
+        else AIProjectClient(_ENDPOINT, _Credential(), transport=transport)
+    )
+    operations = client.pipeline_jobs if surface == "pipeline_jobs" else client.beta.jobs
+    code = "azureai://accounts/fake-account/projects/fake-project/data/code/versions/1"
+    monkeypatch.setattr(
+        operations, "_resolve_asset_uri", AsyncMock(return_value=code) if is_async else Mock(return_value=code)
+    )
+    try:
+        if is_async:
+            async with client:
+                await operations.create_or_update("dynamic", job)
+        else:
+            with client:
+                operations.create_or_update("dynamic", job)
+    finally:
+        for directory in job._component_code_dirs:
+            directory.cleanup()
+
+    registration, request = transport.requests
+    resource = json.loads(registration.body)["properties"]
+    spec = resource["componentSpec"]
+    node = json.loads(request.body)["properties"]["jobs"]["fan_out"]
+    assert node["componentId"] == _registered_component_id(spec["name"], spec["version"])
+    assert node["component"] == spec
+    assert spec["properties"] == resource["properties"] == {"azureml.pipelines.dynamic": "true"}
+    assert "componentId" not in job.jobs["fan_out"]
 
 
 def test_dynamic_rejects_outputs_and_calls_outside_pipeline(flow: types.ModuleType) -> None:

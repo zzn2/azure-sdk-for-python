@@ -309,7 +309,9 @@ class JobsOperations(_GeneratedJobsOps):
             if not isinstance(component_id, str) or not component_id:
                 raise ValueError(f"Component '{component['name']}' registration did not return an executable ID.")
             node["componentId"] = component_id
-            del node["component"]
+            # Graph viewers need the dynamic marker from the original component.
+            if str(resource.get("properties", {}).get("azureml.pipelines.dynamic")).lower() != "true":
+                del node["component"]
         return submission
 
     def _inject_preview_header(self, kwargs: dict) -> None:
