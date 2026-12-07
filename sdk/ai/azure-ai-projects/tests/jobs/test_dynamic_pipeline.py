@@ -38,6 +38,11 @@ def custom(shard: int) -> None:
     print(shard)
 
 
+@component
+def inline_step(shard: int) -> None:
+    print(shard)
+
+
 @dynamic
 def fan_out(shards: int) -> None:
     for shard in range(shards.result()):
@@ -59,6 +64,7 @@ def returns_value(shards: int):
 def mixed(shards: int) -> None:
     train(shard=shards)
     custom(shard=shards)
+    inline_step(shard=shards)
 
 
 @dynamic
@@ -73,6 +79,13 @@ def creates_nothing(shards: int) -> None:
 )
 def workflow(shards: int):
     fan_out(shards=shards)
+
+
+@pipeline(default_compute={_COMPUTE!r}, user_assigned_identity_id={_IDENTITY!r})
+def static_workflow(shards: int):
+    train(shard=shards)
+    custom(shard=shards)
+    inline_step(shard=shards)
 """
 
 
@@ -135,15 +148,26 @@ def test_executor_fans_out_from_resolved_input(flow: types.ModuleType) -> None:
     for shard, name in enumerate(["train", "train_2", "train_3"]):
         leaf = spec["jobs"][name]
         assert leaf["inputs"]["shard"]["value"] == str(shard)
-        assert leaf["component"]["environment"] == {"image": _IMAGE}
+        assert leaf["component"]["environment"] == {"image": _DYNAMIC_IMAGE}
         assert leaf["identity"] == {"type": "managed", "msi_resource_id": _IDENTITY}
         assert "properties" not in leaf["component"]
 
 
-def test_executor_created_components_use_own_image_or_plain_default(flow: types.ModuleType) -> None:
+_EXPECTED_IMAGES = {"train": _DYNAMIC_IMAGE, "custom": "example.azurecr.io/custom:1", "inline_step": _IMAGE}
+
+
+def test_component_image_defaults_to_sdk_image_for_code_and_python_for_inline(flow: types.ModuleType) -> None:
+    job = flow.static_workflow(shards=1)
+    try:
+        assert {name: node["component"]["environment"]["image"] for name, node in job.jobs.items()} == _EXPECTED_IMAGES
+    finally:
+        for directory in job._component_code_dirs:
+            directory.cleanup()
+
+
+def test_executor_created_components_follow_component_image_rule(flow: types.ModuleType) -> None:
     jobs = _compile(flow, "mixed", "1")["jobs"]
-    assert jobs["train"]["component"]["environment"] == {"image": _IMAGE}
-    assert jobs["custom"]["component"]["environment"] == {"image": "example.azurecr.io/custom:1"}
+    assert {name: node["component"]["environment"]["image"] for name, node in jobs.items()} == _EXPECTED_IMAGES
 
 
 def test_executor_restages_staged_snapshot_containing_runner(flow: types.ModuleType, tmp_path: Path) -> None:
