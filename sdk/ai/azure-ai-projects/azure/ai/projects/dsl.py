@@ -652,6 +652,7 @@ def component(
         )
     if distribution is not None:
         raise ValueError("Component distribution is not supported for Foundry command components.")
+
     def decorate(source_func: Callable[..., Any]) -> Callable[..., SimpleNamespace]:
         component_fields = {
             key: value
@@ -833,9 +834,7 @@ def pipeline(  # pylint: disable=too-many-statements
             bound.apply_defaults()
             parent = _ACTIVE_PIPELINE.get()
             if parent is not None and tags is not None:
-                raise ValueError(
-                    "tags are top-level PipelineJob metadata and cannot be set on a nested pipeline."
-                )
+                raise ValueError("tags are top-level PipelineJob metadata and cannot be set on a nested pipeline.")
             context = _PipelineContext(default_compute, _DEFAULT_IMAGE, user_assigned_identity_id, instance_type)
             if parent is not None:
                 context.code_dirs_by_root.update(parent.code_dirs_by_root)
