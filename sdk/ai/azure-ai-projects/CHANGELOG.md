@@ -80,6 +80,7 @@ Breaking changes in beta classes:
 
 ### Bugs Fixed
 
+* Aligned DSL descriptions with Azure ML: command components default to their full function docstrings, and pipeline descriptions default to their full function docstrings and are retained on nested Pipeline components.
 * Fixed synchronous and asynchronous `.beta.jobs.download` to handle Pipeline output mappings and download exact `uri_file` blobs without including similarly prefixed sibling blobs.
 * Pipeline submissions register top-level inline Command components after uploading their Code and submit the returned opaque component IDs. Registration failures prevent job submission, and the original authored components remain reusable.
 * Fixed telemetry instrumentor to correctly call is_recording() as a method on spans, ensuring non-recording spans are properly skipped (e.g., when sampling is configured) ([GitHub issue 46544](https://github.com/Azure/azure-sdk-for-python/issues/46544)).
