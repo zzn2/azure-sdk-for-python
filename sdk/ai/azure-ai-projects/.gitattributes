@@ -1,2 +1,0 @@
-# The SDK checks that a staged runner is identical to the one in the runtime image, so keep it LF in every checkout.
-azure/ai/projects/_component_runner.py text eol=lf
