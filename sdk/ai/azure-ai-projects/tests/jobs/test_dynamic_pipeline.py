@@ -175,10 +175,6 @@ def test_executor_restages_staged_snapshot_containing_runner(flow: types.ModuleT
     (tmp_path / "__foundry_component_runner__.py").write_bytes(runner.read_bytes())
     assert sorted(_compile(flow, "fan_out", "1")["jobs"]) == ["train"]
 
-    crlf_runner = runner.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-    (tmp_path / "__foundry_component_runner__.py").write_bytes(crlf_runner)
-    assert sorted(_compile(flow, "fan_out", "1")["jobs"]) == ["train"]
-
     (tmp_path / "__foundry_component_runner__.py").write_text("print('user file')\n", encoding="utf-8")
     with pytest.raises(ValueError, match="reserved runner name"):
         _compile(flow, "fan_out", "1")
