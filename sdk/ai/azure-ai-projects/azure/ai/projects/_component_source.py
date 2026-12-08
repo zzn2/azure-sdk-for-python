@@ -127,8 +127,13 @@ def _stage_component_source(root: Path, destination: Path) -> None:
     runner = Path(__file__).with_name("_component_runner.py")
     existing = root / _RUNNER_NAME
     # A dynamic node re-stages its own staged snapshot at job runtime, which already contains this runner.
+    # The snapshot may come from an SDK install with different line endings (for example CRLF on Windows).
     if existing.is_symlink() or (
-        existing.exists() and not (existing.is_file() and existing.read_bytes() == runner.read_bytes())
+        existing.exists()
+        and not (
+            existing.is_file()
+            and existing.read_bytes().replace(b"\r\n", b"\n") == runner.read_bytes().replace(b"\r\n", b"\n")
+        )
     ):
         raise ValueError(f"Code root '{root}' contains the reserved runner name '{_RUNNER_NAME}'.")
     _copy_source_tree(root, destination, root, [])
