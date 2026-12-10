@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_type_hints, overload
 
 from ._component_source import _ComponentSource, _RUNNER_NAME, _source_for_component, _stage_component_source
-from ._parallel_component import RunFunction, parallel_run_function
+from ._parallel_component import RunFunction, parallel_component, parallel_run_function
 from .models import (
     AssetTypes,
     CommandJob,
@@ -33,7 +33,7 @@ from .models import (
 from .models import Output as _JobOutput
 
 # Keep Input available for explicit imports without documenting the same model twice in Sphinx.
-__all__ = ["Output", "RunFunction", "component", "dynamic", "parallel_run_function", "pipeline"]
+__all__ = ["Output", "RunFunction", "component", "dynamic", "parallel_component", "parallel_run_function", "pipeline"]
 
 _DYNAMIC_PROPERTY = "azureml.pipelines.dynamic"
 _DYNAMIC_EXECUTOR_MODULE = "azure.ai.projects._dynamic_executor"
@@ -211,6 +211,7 @@ class _PipelineContext:
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.code_dirs: List[TemporaryDirectory] = []
         self.code_dirs_by_root: Dict[Path, TemporaryDirectory] = {}
+        self.parallel_code_dirs: Dict[Tuple[Path, str], TemporaryDirectory] = {}
 
     def _source_command(self, source: _ComponentSource, function: str, ports: List[_Port], is_dynamic: bool) -> str:
         if is_dynamic:
