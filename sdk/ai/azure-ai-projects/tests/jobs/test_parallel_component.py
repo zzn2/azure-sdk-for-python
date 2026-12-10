@@ -368,7 +368,8 @@ def test_parallel_component_decorator_wraps_function_as_entry_script(tmp_path, m
 
 
 @pytest.mark.parametrize(
-    "signature", ["files, other", "files=None", "*files", "", "async_files"],
+    "signature",
+    ["files, other", "files=None", "*files", "", "async_files"],
 )
 def test_parallel_component_decorator_rejects_unsupported_functions(tmp_path, signature):
     keyword = "async def" if signature == "async_files" else "def"
