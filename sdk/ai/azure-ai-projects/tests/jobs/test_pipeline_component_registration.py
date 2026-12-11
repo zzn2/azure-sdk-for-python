@@ -26,7 +26,7 @@ from azure.core.pipeline.transport import (
 from azure.ai.projects import AIProjectClient
 from azure.ai.projects.aio import AIProjectClient as AsyncAIProjectClient
 from azure.ai.projects.dsl import Output as ComponentOutput, component, load_component, pipeline
-from azure.ai.projects.models import DatasetVersion, Input, PipelineJob
+from azure.ai.projects.models import DatasetVersion, Input, InputOutputModes, PipelineJob
 from azure.ai.projects.operations._job_helper import _command_component_versions
 
 from test_pipeline_jobs import (
@@ -703,6 +703,10 @@ def test_loaded_component_output_feeds_an_authored_component() -> None:
         assert job.jobs["shout"]["inputs"]["greeting"] == {
             "job_input_type": "literal",
             "value": "${{parent.jobs.greet.outputs.greeting}}",
+        }
+        # The consuming port's type is declared on the loaded node so the service links the edge.
+        assert job.jobs["greet"]["outputs"] == {
+            "greeting": {"job_output_type": "uri_file", "mode": InputOutputModes.READ_WRITE_MOUNT}
         }
     finally:
         for directory in job._component_code_dirs:

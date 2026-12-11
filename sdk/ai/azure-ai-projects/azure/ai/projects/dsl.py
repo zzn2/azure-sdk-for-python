@@ -268,6 +268,12 @@ class _PipelineContext:
             elif isinstance(value, _OutputRef):
                 if value.owner is not self or (value.type is not None and value.type != port.type):
                     raise ValueError(f"Component input '{port.name}' has an incompatible node output.")
+                if value.type is None and port.type in _DATA_PORT_TYPES:
+                    # A loaded component's output takes its type from the authored input it feeds, so the
+                    # node declares it and the graph connects the two steps.
+                    self.jobs[value.node]["outputs"].setdefault(
+                        value.name, {"job_output_type": port.type, "mode": InputOutputModes.READ_WRITE_MOUNT}
+                    )
                 serialized = f"${{{{parent.jobs.{value.node}.outputs.{value.name}}}}}"
             elif port.type in _DATA_PORT_TYPES:
                 raise TypeError(f"Component input '{port.name}' needs a pipeline input or node data output.")
@@ -770,7 +776,9 @@ def load_component(component_id: str) -> Callable[..., SimpleNamespace]:
     other nodes' outputs. Read its outputs by name from ``node.outputs``, for example
     ``node.outputs.greeting``, and pass them to other steps. The service checks the names and types
     against the registered component when the job is submitted, so an output of a loaded component
-    cannot be returned directly as a pipeline output.
+    cannot be returned directly as a pipeline output. When an output feeds an input of an authored
+    ``@component``, the node declares that output with the input's type so the service links the
+    two steps.
 
     The node is named after the component and inherits the pipeline's compute, identity and
     instance type. Loading does not call the service.
