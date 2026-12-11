@@ -268,9 +268,6 @@ class _PipelineContext:
 
         bound_inputs: Dict[str, Input] = {}
         for port in inputs:
-            if port.name not in arguments:
-                # Only YAML components omit inputs; their component spec supplies the default or optionality.
-                continue
             value = arguments[port.name]
             if isinstance(value, _InputRef):
                 if value.owner is not self or value.type != port.type:
@@ -369,7 +366,7 @@ class _PipelineContext:
             if is_dynamic:
                 node["component"]["properties"] = {_DYNAMIC_PROPERTY: "true"}
         for port in inputs:
-            if port.type not in _DATA_PORT_TYPES and port.name in node["component"]["inputs"]:
+            if port.type not in _DATA_PORT_TYPES:
                 node["component"]["inputs"][port.name]["type"] = port.type
         if display_name is not None:
             # The portal graph labels nodes by their node display name, so default it to the component's.
@@ -804,10 +801,11 @@ def load_component(component_id: Union[str, "PathLike[str]"]) -> Callable[..., S
     it is registered with its ``name`` and ``version``. The file supports ``name``, ``version``,
     ``display_name``, ``description``, ``tags``, ``is_deterministic``, ``inputs`` and ``outputs``,
     ``code``, ``command`` and ``environment`` with an ``image``. Inputs may be ``string``, ``integer``,
-    ``number``, ``boolean``, ``uri_file`` or ``uri_folder`` with ``optional``, ``default`` and
-    ``description``; outputs may be ``uri_file`` or ``uri_folder`` with ``mode``. An input with a
-    ``default`` or ``optional: true`` can be omitted. Its outputs are typed, so they can also be
-    returned as pipeline outputs. Loading the file requires PyYAML (``pip install "pyyaml>=6.0"``).
+    ``number``, ``boolean``, ``uri_file`` or ``uri_folder`` with ``default`` and ``description``;
+    outputs may be ``uri_file`` or ``uri_folder`` with ``mode``. A primitive input with a ``default``
+    can be omitted, and the default is bound on the node. Optional inputs and ``$[[...]]`` command
+    segments are not supported, because every command argument must resolve to a bound value. Its
+    outputs are typed, so they can also be returned as pipeline outputs. Loading the file requires PyYAML (``pip install "pyyaml>=6.0"``).
 
     The node is named after the component and inherits the pipeline's compute, identity and
     instance type. Loading does not call the service.
@@ -863,7 +861,7 @@ _YAML_COMPONENT_FIELDS = frozenset(
     )
 )
 _YAML_PRIMITIVE_CONVERSIONS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
-_YAML_INPUT_FIELDS = frozenset(("type", "optional", "default", "description"))
+_YAML_INPUT_FIELDS = frozenset(("type", "default", "description"))
 _YAML_OUTPUT_FIELDS = frozenset(("type", "mode", "description"))
 
 
@@ -893,6 +891,8 @@ def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable
     command = spec.get("command")
     if not isinstance(command, str) or not command.strip():
         raise ValueError(f"Component YAML '{path}' needs a command.")
+    if "$[[" in command:
+        raise ValueError(f"Component YAML '{path}' command uses optional $[[...]] segments, which are not supported.")
     environment = spec.get("environment")
     if (
         not isinstance(environment, dict)
@@ -917,7 +917,7 @@ def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable
 
     inputs: List[_Port] = []
     input_specs: Dict[str, Dict[str, Any]] = {}
-    omittable = set()
+    defaults: Dict[str, Any] = {}
     for input_name, input_spec in (spec.get("inputs") or {}).items():
         if not isinstance(input_spec, dict) or not set(input_spec) <= _YAML_INPUT_FIELDS:
             raise ValueError(
@@ -933,8 +933,12 @@ def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable
             raise ValueError(f"Component YAML '{path}' input '{input_name}' has unsupported type {input_type!r}.")
         inputs.append(_Port(input_name, input_type, conversion))
         input_specs[input_name] = deepcopy(input_spec)
-        if input_spec.get("optional") or "default" in input_spec:
-            omittable.add(input_name)
+        if "default" in input_spec:
+            default = input_spec["default"]
+            if input_type in _DATA_PORT_TYPES or type(default) not in _PRIMITIVES:
+                raise ValueError(f"Component YAML '{path}' input '{input_name}' has an unsupported default.")
+            # Bind the default explicitly: command arguments must resolve to bound values.
+            defaults[input_name] = float(default) if conversion == "float" and type(default) is int else default
 
     outputs: List[_Port] = []
     for output_name, output_spec in (spec.get("outputs") or {}).items():
@@ -969,14 +973,14 @@ def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable
         unknown = sorted(set(kwargs) - set(input_specs))
         if unknown:
             raise TypeError(f"Component '{name}' got unexpected inputs {unknown}.")
-        missing = sorted(set(input_specs) - set(kwargs) - omittable)
+        missing = sorted(set(input_specs) - set(kwargs) - set(defaults))
         if missing:
             raise TypeError(f"Component '{name}' is missing required inputs {missing}.")
         node = context.add(
             step,
             inputs,
             outputs,
-            dict(kwargs),
+            {**defaults, **kwargs},
             None,
             display_name=spec.get("display_name"),
             image=environment["image"],
@@ -984,8 +988,8 @@ def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable
             code_root=code_root,
         )
         component_spec = node._graph_node["component"]  # pylint: disable=protected-access
-        # Declare every input from the YAML, including omitted ones the command references.
-        component_spec["inputs"] = deepcopy(input_specs)
+        for input_name, input_spec in input_specs.items():
+            component_spec["inputs"][input_name].update(deepcopy(input_spec))
         for output_name, output_spec in (spec.get("outputs") or {}).items():
             if "description" in output_spec:
                 component_spec["outputs"][output_name]["description"] = output_spec["description"]

@@ -745,7 +745,7 @@ tags: {team: docs}
 inputs:
   corpus: {type: uri_folder, description: Files to count}
   min_length: {type: integer, default: 1}
-  label: {type: string, optional: true}
+  label: {type: string, default: all}
 outputs:
   counts: {type: uri_folder, mode: upload}
 code: ./src
@@ -753,7 +753,7 @@ environment:
   image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04
 command: >-
   python count.py --corpus ${{inputs.corpus}} --min-length ${{inputs.min_length}}
-  $[[--label ${{inputs.label}}]] --counts ${{outputs.counts}}
+  --label ${{inputs.label}} --counts ${{outputs.counts}}
 """
 
 
@@ -793,13 +793,13 @@ def test_yaml_component_becomes_an_inline_command_node(tmp_path: Path, as_str: b
         spec = node["component"]
         assert spec["command"] == (
             "python count.py --corpus ${{inputs.corpus}} --min-length ${{inputs.min_length}} "
-            "$[[--label ${{inputs.label}}]] --counts ${{outputs.counts}}"
+            "--label ${{inputs.label}} --counts ${{outputs.counts}}"
         )
         assert spec["environment"] == {"image": "mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04"}
         assert spec["inputs"] == {
             "corpus": {"type": "uri_folder", "description": "Files to count"},
             "min_length": {"type": "integer", "default": 1},
-            "label": {"type": "string", "optional": True},
+            "label": {"type": "string", "default": "all"},
         }
         assert spec["outputs"] == {"counts": {"type": "uri_folder"}}
         assert {key: spec[key] for key in ("name", "version", "display_name", "description", "tags")} == {
@@ -813,6 +813,7 @@ def test_yaml_component_becomes_an_inline_command_node(tmp_path: Path, as_str: b
         assert node["inputs"] == {
             "corpus": {"job_input_type": "literal", "value": "${{parent.jobs.make_corpus.outputs.corpus}}"},
             "min_length": {"job_input_type": "literal", "value": "3"},
+            "label": {"job_input_type": "literal", "value": "all"},
         }
         assert node["outputs"]["counts"]["mode"] == "upload"
         assert sorted(path.name for path in Path(spec["code"]).iterdir()) == ["count.py"]
@@ -831,6 +832,8 @@ def test_yaml_component_becomes_an_inline_command_node(tmp_path: Path, as_str: b
         (("code: ./src", "code: ./missing"), "local folder"),
         (("  image: mcr.microsoft.com", "  conda_file: env.yml\n  image: mcr.microsoft.com"), "only an image"),
         (("label: {type: string", "label: {type: mltable"), "unsupported type"),
+        (("label: {type: string, default: all}", "label: {type: string, optional: true}"), "mapping with only"),
+        (("--label ${{inputs.label}}", "$[[--label ${{inputs.label}}]]"), "optional"),
         (("counts: {type: uri_folder", "counts: {type: mlflow_model"), "uri_file or uri_folder"),
         (("name: count_words", "name: count-words"), "valid identifier"),
     ),
