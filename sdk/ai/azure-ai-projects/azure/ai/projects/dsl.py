@@ -8,6 +8,7 @@ import ast
 import base64
 import inspect
 import json
+import re
 import textwrap
 from copy import deepcopy
 from contextvars import ContextVar
@@ -19,7 +20,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, get_type_hints, overload
 
-from ._component_source import _ComponentSource, _RUNNER_NAME, _source_for_component, _stage_component_source
+from ._component_source import (
+    _ComponentSource,
+    _RUNNER_NAME,
+    _copy_source_tree,
+    _source_for_component,
+    _stage_component_source,
+)
 from ._parallel_component import RunFunction, parallel_run_function
 from .models import (
     AssetTypes,
@@ -33,10 +40,15 @@ from .models import (
 from .models import Output as _JobOutput
 
 # Keep Input available for explicit imports without documenting the same model twice in Sphinx.
-__all__ = ["Output", "RunFunction", "component", "dynamic", "parallel_run_function", "pipeline"]
+__all__ = ["Output", "RunFunction", "component", "dynamic", "load_component", "parallel_run_function", "pipeline"]
 
 _DYNAMIC_PROPERTY = "azureml.pipelines.dynamic"
 _DYNAMIC_EXECUTOR_MODULE = "azure.ai.projects._dynamic_executor"
+# Image used by inline command components without their own environment_image_reference.
+_DEFAULT_IMAGE = "mcr.microsoft.com/mirror/docker/library/python:3.11-slim"
+# Image with azure-ai-projects, used by dynamic nodes and by code= components without their own image,
+# because both import azure.ai.projects when they run.
+_DYNAMIC_IMAGE = "foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66"
 
 
 @dataclass(frozen=True)
@@ -86,8 +98,22 @@ class _OutputRef:
     owner: object
     node: str
     name: str
-    type: str
+    # None for outputs of a loaded component, whose interface is known only to the service.
+    type: Optional[str]
     mode: Union[str, InputOutputModes]
+
+
+class _LoadedOutputs:
+    """Outputs of a loaded component node, resolved by attribute name."""
+
+    def __init__(self, context: "_PipelineContext", node: str) -> None:
+        self._context = context
+        self._node = node
+
+    def __getattr__(self, name: str) -> _OutputRef:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return _OutputRef(self._context, self._node, name, None, InputOutputModes.READ_WRITE_MOUNT)
 
 
 _ACTIVE_PIPELINE: ContextVar[Optional["_PipelineContext"]] = ContextVar("foundry_pipeline", default=None)
@@ -230,6 +256,9 @@ class _PipelineContext:
         pipeline_context: Optional["_PipelineContext"] = None,
         is_dynamic: bool = False,
         display_name: Optional[str] = None,
+        image: Optional[str] = None,
+        command: Optional[str] = None,
+        code_root: Optional[Path] = None,
     ) -> SimpleNamespace:
         name = func.__name__
         suffix = 2
@@ -245,8 +274,14 @@ class _PipelineContext:
                     raise ValueError(f"Component input '{port.name}' has an incompatible pipeline input.")
                 serialized = f"${{{{parent.inputs.{value.name}}}}}"
             elif isinstance(value, _OutputRef):
-                if value.owner is not self or value.type != port.type:
+                if value.owner is not self or (value.type is not None and value.type != port.type):
                     raise ValueError(f"Component input '{port.name}' has an incompatible node output.")
+                if value.type is None and port.type in _DATA_PORT_TYPES:
+                    # A loaded component's output takes its type from the authored input it feeds, so the
+                    # node declares it and the graph connects the two steps.
+                    self.jobs[value.node]["outputs"].setdefault(
+                        value.name, {"job_output_type": port.type, "mode": InputOutputModes.READ_WRITE_MOUNT}
+                    )
                 serialized = f"${{{{parent.jobs.{value.node}.outputs.{value.name}}}}}"
             elif port.type in _DATA_PORT_TYPES:
                 raise TypeError(f"Component input '{port.name}' needs a pipeline input or node data output.")
@@ -281,7 +316,14 @@ class _PipelineContext:
                 [f'"${{{{inputs.{port.name}}}}}"' for port in inputs]
                 + [f'"${{{{outputs.{port.name}}}}}"' for port in outputs]
             )
-            if source is None:
+            code_dir: Optional[TemporaryDirectory] = None
+            if command is not None:
+                if code_root is not None:
+                    # pylint: disable-next=consider-using-with
+                    code_dir = TemporaryDirectory(prefix="foundry-component-yaml-")
+                    self.code_dirs.append(code_dir)
+                    _copy_source_tree(code_root, Path(code_dir.name), code_root, [])
+            elif source is None:
                 code_dir = TemporaryDirectory(prefix="foundry-component-")
                 self.code_dirs.append(code_dir)
                 (Path(code_dir.name) / "component.py").write_text(
@@ -306,8 +348,8 @@ class _PipelineContext:
 
             job = CommandJob(
                 command=command,
-                code=code_dir.name,
-                environment_image_reference=self.image,
+                code=None if code_dir is None else code_dir.name,
+                environment_image_reference=image or (_DYNAMIC_IMAGE if source is not None else self.image),
                 compute=self.compute_id,
                 user_assigned_identity_id=self.identity,
                 resources=(
@@ -340,6 +382,65 @@ class _PipelineContext:
                         self, name, port.name, port.type, port.mode or InputOutputModes.READ_WRITE_MOUNT
                     )
                     for port in outputs
+                }
+            ),
+        )
+
+    def add_loaded(
+        self,
+        component_name: str,
+        component_id: str,
+        arguments: Dict[str, Any],
+        output_types: Optional[Dict[str, str]] = None,
+    ) -> "_Node":
+        name = component_name
+        suffix = 2
+        while name in self.jobs:
+            name = f"{component_name}_{suffix}"
+            suffix += 1
+
+        inputs: Dict[str, Dict[str, str]] = {}
+        for input_name, value in arguments.items():
+            if isinstance(value, _InputRef):
+                if value.owner is not self:
+                    raise ValueError(f"Component input '{input_name}' has an incompatible pipeline input.")
+                serialized = f"${{{{parent.inputs.{value.name}}}}}"
+            elif isinstance(value, _OutputRef):
+                if value.owner is not self:
+                    raise ValueError(f"Component input '{input_name}' has an incompatible node output.")
+                serialized = f"${{{{parent.jobs.{value.node}.outputs.{value.name}}}}}"
+            elif type(value) in _PRIMITIVES:
+                serialized = str(value)
+            else:
+                raise TypeError(
+                    f"Component input '{input_name}' needs a primitive value, pipeline input, or node output."
+                )
+            inputs[input_name] = {"job_input_type": "literal", "value": serialized}
+
+        node: Dict[str, Any] = {
+            "type": "command",
+            "componentId": component_id,
+            "inputs": inputs,
+            "outputs": {},
+            "identity": {"type": "managed", "msi_resource_id": self.identity},
+        }
+        if self.instance_type is not None:
+            node["resources"] = {"instance_type": self.instance_type}
+        self.jobs[name] = node
+        if output_types is None:
+            return _Node(self, name, _LoadedOutputs(self, name))  # type: ignore[arg-type]
+        # The component's interface is known, so its outputs are declared and typed like authored ones.
+        node["outputs"] = {
+            output_name: {"job_output_type": output_type, "mode": InputOutputModes.READ_WRITE_MOUNT}
+            for output_name, output_type in output_types.items()
+        }
+        return _Node(
+            self,
+            name,
+            SimpleNamespace(
+                **{
+                    output_name: _OutputRef(self, name, output_name, output_type, InputOutputModes.READ_WRITE_MOUNT)
+                    for output_name, output_type in output_types.items()
                 }
             ),
         )
@@ -537,6 +638,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
+    environment_image_reference: Optional[str] = None,
     environment: Any = None,
     distribution: Any = None,
 ) -> Callable[..., SimpleNamespace]: ...
@@ -554,6 +656,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
+    environment_image_reference: Optional[str] = None,
     environment: Any = None,
     distribution: Any = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]: ...
@@ -570,6 +673,7 @@ def component(
     tags: Optional[Dict[str, str]] = None,
     is_deterministic: Optional[bool] = None,
     resources: Optional[Union[JobResourceConfiguration, Dict[str, Any]]] = None,
+    environment_image_reference: Optional[str] = None,
     environment: Any = None,
     distribution: Any = None,
 ) -> Union[Callable[..., SimpleNamespace], Callable[[Callable[..., Any]], Callable[..., SimpleNamespace]]]:
@@ -600,7 +704,8 @@ def component(
     :keyword version: Version of the registered component. Defaults to a version derived from the
         component's content.
     :paramtype version: str or None
-    :keyword description: Description of the component.
+    :keyword description: Description of the component. Defaults to the function's full, unmodified
+        docstring when None.
     :paramtype description: str or None
     :keyword tags: Tags of the component.
     :paramtype tags: dict[str, str] or None
@@ -613,36 +718,48 @@ def component(
         ``node.set_resources(**resources)`` for a dictionary. ``node.set_resources(...)`` on a node
         still overrides them.
     :paramtype resources: ~azure.ai.projects.models.JobResourceConfiguration or dict[str, any] or None
-    :keyword environment: Not supported; Foundry runs every component with the pipeline's
-        ``environment_image_reference``. Any value other than None raises ValueError.
+    :keyword environment_image_reference: Container image reference of the component, such as
+        ``"mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04"``. Each node created from the component
+        runs in this image, and the image is part of the registered component spec. Defaults to None:
+        a component with ``code`` uses ``foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66``,
+        which provides ``azure-ai-projects`` for importing its module, and an inline component uses
+        ``mcr.microsoft.com/mirror/docker/library/python:3.11-slim``.
+    :paramtype environment_image_reference: str or None
+    :keyword environment: Not supported. Any value other than None raises ValueError; use
+        ``environment_image_reference`` with a container image reference instead.
     :paramtype environment: any
     :keyword distribution: Not supported. Any value other than None raises ValueError.
     :paramtype distribution: any
     :return: A callable that adds the function as a pipeline node.
     :rtype: callable
-    :raises ValueError: If ``environment`` or ``distribution`` is set.
+    :raises ValueError: If ``environment_image_reference`` is not a non-empty string, or ``environment`` or
+        ``distribution`` is set.
     """
     _check_display_name(display_name)
+    if environment_image_reference is not None and (
+        not isinstance(environment_image_reference, str) or not environment_image_reference.strip()
+    ):
+        raise ValueError("Component environment_image_reference must be a non-empty container image reference string.")
     if environment is not None:
         raise ValueError(
-            "Component environment is not supported; Foundry uses the single pipeline-level image set by "
-            "@pipeline(environment_image_reference=...)."
+            "Component environment is not supported for Foundry command components; use "
+            "environment_image_reference='<container image reference>' instead."
         )
     if distribution is not None:
         raise ValueError("Component distribution is not supported for Foundry command components.")
-    component_fields = {
-        key: value
-        for key, value in (
-            ("name", name),
-            ("version", version),
-            ("description", description),
-            ("tags", tags),
-            ("is_deterministic", is_deterministic),
-        )
-        if value is not None
-    }
 
     def decorate(source_func: Callable[..., Any]) -> Callable[..., SimpleNamespace]:
+        component_fields = {
+            key: value
+            for key, value in (
+                ("name", name),
+                ("version", version),
+                ("description", source_func.__doc__ if description is None else description),
+                ("tags", tags),
+                ("is_deterministic", is_deterministic),
+            )
+            if value is not None
+        }
         inputs, outputs = _component_ports(source_func)
         source = _source_for_component(source_func, code) if code is not None else None
         input_names = {port.name for port in inputs}
@@ -661,7 +778,15 @@ def component(
                 raise RuntimeError(f"Component '{source_func.__name__}' must be called inside a @pipeline function.")
             bound = input_signature.bind(**kwargs)
             bound.apply_defaults()
-            node = context.add(source_func, inputs, outputs, dict(bound.arguments), source, display_name=display_name)
+            node = context.add(
+                source_func,
+                inputs,
+                outputs,
+                dict(bound.arguments),
+                source,
+                display_name=display_name,
+                image=environment_image_reference,
+            )
             node._graph_node["component"].update(deepcopy(component_fields))  # pylint: disable=protected-access
             if isinstance(resources, JobResourceConfiguration):
                 node.resources = JobResourceConfiguration(deepcopy(resources.as_dict()))
@@ -675,6 +800,254 @@ def component(
 
 
 command_component = component
+
+_LOADED_COMPONENT_ID = re.compile(r"/components/([^/]+)/versions/[^/]+$")
+
+
+def load_component(component_id: Union[str, "PathLike[str]"]) -> Callable[..., SimpleNamespace]:
+    """Load an existing command component as a pipeline step, from a registry or from a YAML file.
+
+    With a component version ID, such as one in an Azure ML registry, calling the result inside a
+    ``@pipeline`` adds a node that references the component by ``componentId`` instead of an inline
+    definition, so its code, image and command come from the registered component. Pass its inputs as
+    keyword arguments: primitive values, pipeline inputs or other nodes' outputs. Read its outputs by
+    name from ``node.outputs``, for example ``node.outputs.greeting``, and pass them to other steps. The
+    service checks the names and types against the registered component when the job is submitted, so
+    an output of a loaded component cannot be returned directly as a pipeline output. When an output
+    feeds an input of an authored ``@component``, the node declares that output with the input's type
+    so the service links the two steps.
+
+    With a path to an Azure ML command component YAML file (``.yml`` or ``.yaml``), the step is an
+    inline component built from the file, like one authored with ``@component``: its ``code`` folder,
+    resolved relative to the YAML file, is uploaded on submission, its ``command`` runs unchanged, and
+    it is registered with its ``name`` and ``version``. The file supports ``name``, ``version``,
+    ``display_name``, ``description``, ``tags``, ``is_deterministic``, ``inputs`` and ``outputs``,
+    ``code``, ``command`` and ``environment`` with an ``image``. Inputs may be ``string``, ``integer``,
+    ``number``, ``boolean``, ``uri_file`` or ``uri_folder`` with ``default`` and ``description``;
+    outputs may be ``uri_file`` or ``uri_folder`` with ``mode``. A primitive input with a ``default``
+    can be omitted, and the default is bound on the node. Optional inputs and ``$[[...]]`` command
+    segments are not supported, because every command argument must resolve to a bound value. Its
+    outputs are typed, so they can also be returned as pipeline outputs. Loading the file requires PyYAML (``pip install "pyyaml>=6.0"``).
+
+    The node is named after the component and inherits the pipeline's compute, identity and
+    instance type. Loading does not call the service.
+
+    :param component_id: ID of the component version, such as
+        ``"azureml://registries/<registry>/components/<name>/versions/<version>"``, or the path of a
+        command component YAML file.
+    :type component_id: str or os.PathLike
+    :return: A callable that adds the component as a pipeline node.
+    :rtype: callable
+    :raises ValueError: If ``component_id`` is neither a YAML path nor ends with
+        ``/components/<name>/versions/<version>``, or the YAML file uses an unsupported field or value.
+    :raises ImportError: If a YAML file is given and PyYAML is not installed.
+    """
+    if isinstance(component_id, PathLike) or (
+        isinstance(component_id, str) and component_id.lower().endswith((".yml", ".yaml"))
+    ):
+        return _yaml_step(Path(component_id))
+    match = _LOADED_COMPONENT_ID.search(component_id) if isinstance(component_id, str) else None
+    if match is None:
+        raise ValueError(
+            "component_id must be a component version ID ending with /components/<name>/versions/<version>, "
+            f"got {component_id!r}."
+        )
+    return _loaded_step(match.group(1), component_id)
+
+
+def _loaded_step(
+    component_name: str, component_id: str, output_types: Optional[Dict[str, str]] = None
+) -> Callable[..., SimpleNamespace]:
+    def invoke(**kwargs: Any) -> SimpleNamespace:
+        context = _ACTIVE_PIPELINE.get()
+        if context is None:
+            raise RuntimeError(f"Component '{component_name}' must be called inside a @pipeline function.")
+        return context.add_loaded(component_name, component_id, kwargs, output_types)
+
+    invoke.__name__ = component_name
+    invoke.__qualname__ = component_name
+    return invoke
+
+
+_YAML_COMPONENT_FIELDS = frozenset(
+    (
+        "$schema",
+        "type",
+        "name",
+        "version",
+        "display_name",
+        "description",
+        "tags",
+        "is_deterministic",
+        "inputs",
+        "outputs",
+        "code",
+        "command",
+        "environment",
+    )
+)
+_YAML_PRIMITIVE_CONVERSIONS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool"}
+_YAML_INPUT_FIELDS = frozenset(("type", "default", "description"))
+_YAML_OUTPUT_FIELDS = frozenset(("type", "mode", "description"))
+
+
+def _yaml_step(path: Path) -> Callable[..., SimpleNamespace]:  # pylint: disable=too-many-locals,too-many-branches
+    try:
+        import yaml  # type: ignore[import-untyped]  # pylint: disable=import-outside-toplevel
+    except ImportError as e:
+        raise ImportError(
+            "PyYAML (>=6.0) is required to load components from YAML files. "
+            'Install it with: pip install "pyyaml>=6.0"'  # pylint: disable=implicit-str-concat
+        ) from e
+
+    with open(path, "r", encoding="utf-8") as f:
+        spec = yaml.safe_load(f)
+    if not isinstance(spec, dict):
+        raise ValueError(f"Component YAML '{path}' must contain a mapping.")
+    unsupported = sorted(set(spec) - _YAML_COMPONENT_FIELDS)
+    if unsupported:
+        raise ValueError(f"Component YAML '{path}' has unsupported fields {unsupported}.")
+    if spec.get("type", "command") != "command":
+        raise ValueError(
+            f"Component YAML '{path}' has type {spec.get('type')!r}; only command components are supported."
+        )
+    name = spec.get("name")
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ValueError(f"Component YAML '{path}' needs a name that is a valid identifier, got {name!r}.")
+    command = spec.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(f"Component YAML '{path}' needs a command.")
+    if "$[[" in command:
+        raise ValueError(f"Component YAML '{path}' command uses optional $[[...]] segments, which are not supported.")
+    environment = spec.get("environment")
+    if (
+        not isinstance(environment, dict)
+        or set(environment) != {"image"}
+        or not isinstance(environment["image"], str)
+        or not environment["image"].strip()
+    ):
+        raise ValueError(
+            f"Component YAML '{path}' needs an environment with only an image, such as "
+            "'environment: {image: mcr.microsoft.com/azureml/openmpi4.1.0-ubuntu22.04}'; "
+            "environment assets, conda files and builds are not supported."
+        )
+    code_root: Optional[Path] = None
+    code = spec.get("code")
+    if code is not None:
+        if not isinstance(code, str) or code.startswith("azureml:"):
+            raise ValueError(f"Component YAML '{path}' code must be a local folder, got {code!r}.")
+        code_root = (path.resolve().parent / code).resolve()
+        if not code_root.is_dir():
+            raise ValueError(f"Component YAML '{path}' code must be a local folder, got {code!r}.")
+    _check_display_name(spec.get("display_name"))
+
+    inputs: List[_Port] = []
+    input_specs: Dict[str, Dict[str, Any]] = {}
+    defaults: Dict[str, Any] = {}
+    for input_name, input_spec in (spec.get("inputs") or {}).items():
+        if not isinstance(input_spec, dict) or not set(input_spec) <= _YAML_INPUT_FIELDS:
+            raise ValueError(
+                f"Component YAML '{path}' input '{input_name}' must be a mapping with only "
+                f"{sorted(_YAML_INPUT_FIELDS)}."
+            )
+        input_type = input_spec.get("type")
+        if input_type in _DATA_PORT_TYPES:
+            conversion = "path"
+        elif input_type in _YAML_PRIMITIVE_CONVERSIONS:
+            conversion = _YAML_PRIMITIVE_CONVERSIONS[input_type]
+        else:
+            raise ValueError(f"Component YAML '{path}' input '{input_name}' has unsupported type {input_type!r}.")
+        inputs.append(_Port(input_name, input_type, conversion))
+        input_specs[input_name] = deepcopy(input_spec)
+        if "default" in input_spec:
+            default = input_spec["default"]
+            if input_type in _DATA_PORT_TYPES or type(default) not in _PRIMITIVES:
+                raise ValueError(f"Component YAML '{path}' input '{input_name}' has an unsupported default.")
+            # Bind the default explicitly: command arguments must resolve to bound values.
+            defaults[input_name] = float(default) if conversion == "float" and type(default) is int else default
+
+    outputs: List[_Port] = []
+    for output_name, output_spec in (spec.get("outputs") or {}).items():
+        if (
+            not isinstance(output_spec, dict)
+            or not set(output_spec) <= _YAML_OUTPUT_FIELDS
+            or output_spec.get("type") not in _DATA_PORT_TYPES
+        ):
+            raise ValueError(
+                f"Component YAML '{path}' output '{output_name}' must be uri_file or uri_folder with only "
+                f"{sorted(_YAML_OUTPUT_FIELDS)}."
+            )
+        outputs.append(_Port(output_name, output_spec["type"], "path", output_spec.get("mode")))
+
+    component_fields = {
+        key: deepcopy(spec[key])
+        for key in ("name", "version", "description", "tags", "is_deterministic")
+        if spec.get(key) is not None
+    }
+    if "version" in component_fields:
+        component_fields["version"] = str(component_fields["version"])
+
+    def step() -> None:
+        """Carries the YAML component's name, which add() uses as the node name."""
+
+    step.__name__ = step.__qualname__ = name
+
+    def invoke(**kwargs: Any) -> SimpleNamespace:
+        context = _ACTIVE_PIPELINE.get()
+        if context is None:
+            raise RuntimeError(f"Component '{name}' must be called inside a @pipeline function.")
+        unknown = sorted(set(kwargs) - set(input_specs))
+        if unknown:
+            raise TypeError(f"Component '{name}' got unexpected inputs {unknown}.")
+        missing = sorted(set(input_specs) - set(kwargs) - set(defaults))
+        if missing:
+            raise TypeError(f"Component '{name}' is missing required inputs {missing}.")
+        node = context.add(
+            step,
+            inputs,
+            outputs,
+            {**defaults, **kwargs},
+            None,
+            display_name=spec.get("display_name"),
+            image=environment["image"],
+            command=command,
+            code_root=code_root,
+        )
+        component_spec = node._graph_node["component"]  # pylint: disable=protected-access
+        for input_name, input_spec in input_specs.items():
+            component_spec["inputs"][input_name].update(deepcopy(input_spec))
+        for output_name, output_spec in (spec.get("outputs") or {}).items():
+            if "description" in output_spec:
+                component_spec["outputs"][output_name]["description"] = output_spec["description"]
+        component_spec.update(deepcopy(component_fields))
+        return node
+
+    invoke.__name__ = invoke.__qualname__ = name
+    return invoke
+
+
+def _step_from_component_resource(resource: Dict[str, Any]) -> Callable[..., SimpleNamespace]:
+    """Build a pipeline step from a registered component version returned by the service.
+
+    :param resource: Component version resource with ``id`` and ``properties.componentSpec``.
+    :type resource: dict
+    :return: A callable that adds the component as a pipeline node with typed outputs.
+    :rtype: callable
+    :raises ValueError: If the resource is not a command component version.
+    """
+    component_id = resource.get("id") if isinstance(resource, dict) else None
+    properties = resource.get("properties") if isinstance(resource, dict) else None
+    spec = properties.get("componentSpec") if isinstance(properties, dict) else None
+    if not isinstance(component_id, str) or not component_id or not isinstance(spec, dict):
+        raise ValueError("The service did not return a component version with an ID and specification.")
+    if spec.get("type") != "command":
+        raise ValueError(
+            f"Component '{spec.get('name')}' is a {spec.get('type')!r} component; only command components "
+            "can be used as pipeline steps."
+        )
+    outputs = spec.get("outputs") or {}
+    output_types = {name: port["type"] for name, port in outputs.items()}
+    return _loaded_step(spec["name"], component_id, output_types)
 
 
 def _check_display_name(display_name: Optional[str]) -> None:
@@ -700,11 +1073,15 @@ def dynamic(
     Calling it inside a ``@pipeline`` adds a dynamic command node. When that node runs, the
     function is called with the node's resolved inputs; each input's ``result()`` returns its
     value. Components the function calls become a Pipeline component that the service runs in
-    place of the dynamic node. Those components inherit the enclosing pipeline's compute, image,
-    identity, and instance type.
+    place of the dynamic node. The dynamic node runs in
+    ``foundrysdkdocsamples.azurecr.io/foundry-sdk-preview:py311-7324e66``, which provides
+    ``azure-ai-projects``. Components it calls follow the ``@component`` image rule: their own
+    ``environment_image_reference``, otherwise that SDK image for components with ``code`` and
+    ``mcr.microsoft.com/mirror/docker/library/python:3.11-slim`` for inline components. They inherit
+    the enclosing pipeline's compute, identity, and instance type.
 
     The ``code`` directory is snapshotted and must contain the function and the components it
-    calls. The container image must provide ``azure-ai-projects``.
+    calls.
     Dynamic functions cannot declare outputs.
 
     :param func: The Python function to decorate, or None to create a decorator.
@@ -742,7 +1119,6 @@ def dynamic(
 def pipeline(  # pylint: disable=too-many-statements
     *,
     default_compute: str,
-    environment_image_reference: str,
     user_assigned_identity_id: str,
     instance_type: Optional[str] = None,
     display_name: Optional[str] = None,
@@ -752,22 +1128,20 @@ def pipeline(  # pylint: disable=too-many-statements
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorate a pipeline builder; calling it returns a native Foundry PipelineJob.
 
-    Compute, image, identity, and instance type are inherited by each command node.
-    Parallel nodes inherit compute, identity, and instance type; their task supplies the image.
+    Compute, identity, and instance type are inherited by each command and parallel node. Container images
+    belong to components: see ``@component(environment_image_reference=...)``.
     Data inputs support remote ``uri_file`` and ``uri_folder`` assets.
     Resource settings are sent as given and are not inferred from the compute type.
     Calling it inside another pipeline adds a nested Pipeline component and returns
     parent-owned output references instead of a standalone job. A different nested
     compute resource ID is retained on that Pipeline node.
-    Description and tags belong to a standalone job; calling a pipeline with either
-    of these metadata arguments inside another pipeline raises ValueError rather
-    than discarding them.
+    Description belongs to the standalone job or nested Pipeline component. Tags
+    belong to a standalone job; calling a pipeline with tags inside another pipeline
+    raises ValueError rather than discarding them.
 
     :keyword default_compute: Default compute resource ID inherited by the pipeline nodes. A node can
         override it by setting its ``compute``.
     :paramtype default_compute: str
-    :keyword environment_image_reference: Container image inherited by the pipeline nodes.
-    :paramtype environment_image_reference: str
     :keyword user_assigned_identity_id: Identity resource ID inherited by the pipeline nodes.
     :paramtype user_assigned_identity_id: str
     :keyword instance_type: Instance type inherited by the pipeline nodes. Omit it to let the
@@ -776,7 +1150,8 @@ def pipeline(  # pylint: disable=too-many-statements
     :keyword display_name: Display name of the pipeline job, or of the nested Pipeline component and its
         default node display name. Defaults to the function name for a pipeline job.
     :paramtype display_name: str or None
-    :keyword description: Description of the top-level PipelineJob.
+    :keyword description: Description of the PipelineJob or nested Pipeline component. Defaults to
+        the function's full, unmodified docstring when None or empty.
     :paramtype description: str or None
     :keyword tags: Tags of the top-level PipelineJob.
     :paramtype tags: dict[str, str] or None
@@ -792,6 +1167,7 @@ def pipeline(  # pylint: disable=too-many-statements
     def decorate(func: Callable[..., Any]) -> Callable[..., Any]:  # pylint: disable=too-many-statements
         signature = inspect.signature(func)
         annotations = get_type_hints(func)
+        pipeline_description = description if description else func.__doc__
 
         @wraps(func)
         def build(  # pylint: disable=too-many-branches,too-many-statements
@@ -800,13 +1176,9 @@ def pipeline(  # pylint: disable=too-many-statements
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             parent = _ACTIVE_PIPELINE.get()
-            if parent is not None and any(value is not None for value in (description, tags)):
-                raise ValueError(
-                    "description and tags are top-level PipelineJob metadata and cannot be set on a nested pipeline."
-                )
-            context = _PipelineContext(
-                default_compute, environment_image_reference, user_assigned_identity_id, instance_type
-            )
+            if parent is not None and tags is not None:
+                raise ValueError("tags are top-level PipelineJob metadata and cannot be set on a nested pipeline.")
+            context = _PipelineContext(default_compute, _DEFAULT_IMAGE, user_assigned_identity_id, instance_type)
             if parent is not None:
                 context.code_dirs_by_root.update(parent.code_dirs_by_root)
             job_inputs: Dict[str, Input] = {}
@@ -853,6 +1225,11 @@ def pipeline(  # pylint: disable=too-many-statements
                     for name, value in result.items():
                         if not isinstance(value, _OutputRef) or value.owner is not context:
                             raise TypeError(f"Pipeline output '{name}' must reference an output from this pipeline.")
+                        if value.type is None:
+                            raise TypeError(
+                                f"Pipeline output '{name}' cannot reference '{value.node}.{value.name}', an output "
+                                "of a loaded component; pass it to another step instead."
+                            )
                         node_output = context.jobs[value.node]["outputs"][value.name]
                         if "path" in node_output or "value" in node_output:
                             raise ValueError(
@@ -872,7 +1249,7 @@ def pipeline(  # pylint: disable=too-many-statements
                 if parent is None:
                     job = PipelineJob(
                         display_name=display_name or func.__name__,
-                        description=description,
+                        description=pipeline_description,
                         tags=tags,
                         compute_id=default_compute,
                         settings={"default_compute": default_compute, "force_rerun": True},
@@ -891,6 +1268,9 @@ def pipeline(  # pylint: disable=too-many-statements
                         pipeline_context=context,
                         display_name=display_name,
                     )
+                    if pipeline_description is not None:
+                        component_spec = node._graph_node["component"]  # pylint: disable=protected-access
+                        component_spec["description"] = pipeline_description
                     parent.code_dirs.extend(context.code_dirs)
                     parent.code_dirs_by_root.update(context.code_dirs_by_root)
                     job = node
