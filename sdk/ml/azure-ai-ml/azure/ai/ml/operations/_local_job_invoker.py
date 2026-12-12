@@ -30,7 +30,7 @@ from azure.ai.ml.constants._common import (
     LOCAL_JOB_FAILURE_MSG,
     DefaultOpenEncoding,
 )
-from azure.ai.ml.exceptions import ErrorCategory, ErrorTarget, JobException, MlException
+from azure.ai.ml.exceptions import ErrorCategory, ErrorTarget, JobException, MlException, ValidationException
 from azure.core.credentials import TokenCredential
 from azure.core.exceptions import AzureError
 
@@ -166,6 +166,38 @@ def get_execution_service_response(
             no_personal_data_message=msg,
             error_category=ErrorCategory.SYSTEM_ERROR,
         ) from e
+
+
+def _validate_execution_service_url(url: str, execution_service_base_url: str) -> None:
+    """Ensure the Execution Service URL is an HTTPS URL on the workspace API host before credentials are sent to it.
+
+    :param url: Execution Service URL from the local job contract
+    :type url: str
+    :param execution_service_base_url: Workspace API base URL from workspace discovery
+    :type execution_service_base_url: str
+    :raises ValidationException: If the URL isn't HTTPS or its host or port differs from the workspace API URL.
+    """
+    parsed = urllib.parse.urlparse(url)
+    expected = urllib.parse.urlparse(execution_service_base_url)
+    try:
+        port, expected_port = parsed.port or 443, expected.port or 443
+    except ValueError:
+        port, expected_port = None, 443
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.hostname.lower() != (expected.hostname or "").lower()
+        or port != expected_port
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        msg = "The Execution Service URL for the local job isn't an HTTPS URL on the workspace API host."
+        raise ValidationException(
+            message=msg,
+            target=ErrorTarget.LOCAL_JOB,
+            no_personal_data_message=msg,
+            error_category=ErrorCategory.SYSTEM_ERROR,
+        )
 
 
 def is_local_run(job_definition: JobBaseData) -> bool:
@@ -448,6 +480,7 @@ def start_run_if_local(
     credential: TokenCredential,
     ws_base_url: str,
     requests_pipeline: HttpPipeline,
+    execution_service_base_url: str,
 ) -> str:
     """Request execution bundle from ES and run job. If Linux or WSL environment, unzip and invoke job using job spec
     and bootstrapper. Otherwise, invoke command locally.
@@ -460,9 +493,14 @@ def start_run_if_local(
     :type ws_base_url: str
     :param requests_pipeline: The HttpPipeline to use when sending network requests
     :type requests_pipeline: HttpPipeline
+    :param execution_service_base_url: Workspace API base URL that the Execution Service URL must be on
+    :type execution_service_base_url: str
     :return: snapshot ID
     :rtype: str
     """
+    local = job_definition.properties.services["Local"]
+    _validate_execution_service_url(local.endpoint.split(EXECUTION_SERVICE_URL_KEY)[0], execution_service_base_url)
+
     token = credential.get_token(ws_base_url + "/.default").token
     zip_content, snapshot_id = get_execution_service_response(job_definition, token, requests_pipeline)
 

@@ -9,12 +9,65 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from azure.ai.ml.exceptions import ValidationException
 from azure.ai.ml.operations._local_job_invoker import (
     _get_creationflags_and_startupinfo_for_background_process,
     _safe_tar_extractall,
     patch_invocation_script_serialization,
+    start_run_if_local,
     unzip_to_temporary_file,
 )
+
+API_URL = "https://eastus.api.azureml.ms"
+
+
+def _local_job(endpoint_url: str) -> MagicMock:
+    job = MagicMock()
+    job.properties.services = {"Local": MagicMock(endpoint=endpoint_url + "&fake=%7B%7D")}
+    return job
+
+
+@pytest.mark.unittest
+@pytest.mark.training_experiences_test
+class TestExecutionServiceUrlValidation:
+    @pytest.mark.parametrize(
+        "endpoint_url",
+        [
+            "https://attacker.example.com/execution/v1.0/run?api-version=1",
+            "http://eastus.api.azureml.ms/execution/v1.0/run?api-version=1",
+            "https://eastus.api.azureml.ms.example.com/execution/v1.0/run?api-version=1",
+            "https://eastus.api.azureml.ms:8443/execution/v1.0/run?api-version=1",
+            "https://user@eastus.api.azureml.ms/execution/v1.0/run?api-version=1",
+        ],
+    )
+    def test_rejects_url_off_workspace_api_host_without_getting_token(self, endpoint_url):
+        credential = MagicMock()
+        pipeline = MagicMock()
+
+        with pytest.raises(ValidationException):
+            start_run_if_local(_local_job(endpoint_url), credential, "https://management.azure.com", pipeline, API_URL)
+
+        credential.get_token.assert_not_called()
+        pipeline.post.assert_not_called()
+
+    def test_accepts_url_on_workspace_api_host(self, monkeypatch):
+        credential = MagicMock()
+        pipeline = MagicMock()
+        monkeypatch.setattr(
+            "azure.ai.ml.operations._local_job_invoker.unzip_to_temporary_file", MagicMock(return_value=Path("."))
+        )
+        monkeypatch.setattr("azure.ai.ml.operations._local_job_invoker.invoke_command", MagicMock())
+
+        start_run_if_local(
+            _local_job("https://EastUS.api.azureml.ms:443/execution/v1.0/run?api-version=1"),
+            credential,
+            "https://management.azure.com",
+            pipeline,
+            API_URL,
+        )
+
+        credential.get_token.assert_called_once()
+        assert pipeline.post.call_args.args[0].startswith("https://EastUS.api.azureml.ms:443/execution/")
 
 
 @pytest.mark.unittest
