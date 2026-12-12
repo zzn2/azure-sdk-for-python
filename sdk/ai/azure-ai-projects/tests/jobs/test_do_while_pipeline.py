@@ -84,13 +84,14 @@ def test_command_loop_maps_multiple_inputs_and_omits_condition():
         )
         do_while(body=check(state=""), max_iteration_count=1)
 
-    assert flow().jobs["update_loop"] == {
+    jobs = flow().jobs
+    assert jobs["update_loop"] == {
         "type": "do_while",
         "body": "${{parent.jobs.update}}",
         "mapping": {"output": ["state", "previous"]},
         "limits": {"max_iteration_count": 1000},
     }
-    assert flow().jobs["check_loop"]["mapping"] == {}
+    assert jobs["check_loop"]["mapping"] == {}
 
 
 @pytest.mark.parametrize("limit", [0, 1001, True, 1.5])
@@ -105,6 +106,10 @@ def test_loop_rejects_invalid_iteration_limits(limit):
 
 @pytest.mark.parametrize("invalid", ["other_condition", "non_control", "other_input", "unknown_output"])
 def test_loop_rejects_invalid_ports(invalid):
+    @component
+    def plain_boolean() -> Output(type="boolean"):
+        return False
+
     @pipeline(**_RUNTIME)
     def flow():
         body = update(state="")
@@ -112,7 +117,8 @@ def test_loop_rejects_invalid_ports(invalid):
         if invalid == "other_condition":
             do_while(body=body, condition=other.outputs.output, max_iteration_count=1)
         elif invalid == "non_control":
-            do_while(body=body, condition=body.outputs.output, max_iteration_count=1)
+            plain = plain_boolean()
+            do_while(body=plain, condition=plain.outputs.output, max_iteration_count=1)
         elif invalid == "other_input":
             do_while(body=body, mapping={body.outputs.output: other.inputs.state}, max_iteration_count=1)
         else:

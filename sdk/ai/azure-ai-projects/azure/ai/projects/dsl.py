@@ -430,7 +430,14 @@ class _PipelineContext:
             name,
             SimpleNamespace(
                 **{
-                    port.name: _OutputRef(self, name, port.name, port.type, port.mode, port.is_control)
+                    port.name: _OutputRef(
+                        self,
+                        name,
+                        port.name,
+                        port.type,
+                        (port.mode or InputOutputModes.READ_WRITE_MOUNT) if port.type in _DATA_PORT_TYPES else None,
+                        port.is_control,
+                    )
                     for port in outputs
                 }
             ),
@@ -1376,7 +1383,11 @@ def do_while(  # pylint: disable=protected-access
         )
     ):
         raise ValueError("do_while body must be a command or pipeline node from the current pipeline.")
-    if type(max_iteration_count) is not int or not 1 <= max_iteration_count <= 1000:
+    if (
+        not isinstance(max_iteration_count, int)
+        or isinstance(max_iteration_count, bool)
+        or not 1 <= max_iteration_count <= 1000
+    ):
         raise ValueError("do_while max_iteration_count must be an integer from 1 to 1000.")
 
     body_binding = f"${{{{parent.jobs.{body._name}}}}}"
@@ -1396,9 +1407,8 @@ def do_while(  # pylint: disable=protected-access
     if mapping is not None and not isinstance(mapping, Mapping):
         raise ValueError("do_while mapping must map body outputs to body inputs.")
     for output, inputs in (mapping or {}).items():
-        if isinstance(output, str):
-            output = getattr(body.outputs, output, None)
-        if not isinstance(output, _OutputRef) or output.owner is not context or output.node != body._name:
+        output_ref = getattr(body.outputs, output, None) if isinstance(output, str) else output
+        if not isinstance(output_ref, _OutputRef) or output_ref.owner is not context or output_ref.node != body._name:
             raise ValueError("do_while mapping keys must be outputs of its body.")
         input_refs = inputs if isinstance(inputs, list) else [inputs]
         if not input_refs:
@@ -1413,7 +1423,7 @@ def do_while(  # pylint: disable=protected-access
             if input_ref.name in mapped_inputs:
                 raise ValueError(f"do_while maps body input '{input_ref.name}' more than once.")
             mapped_inputs.add(input_ref.name)
-            bindings.setdefault(output.name, []).append(input_ref.name)
+            bindings.setdefault(output_ref.name, []).append(input_ref.name)
 
     loop: Dict[str, Any] = {
         "type": "do_while",
