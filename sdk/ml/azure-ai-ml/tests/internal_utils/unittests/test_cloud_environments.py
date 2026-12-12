@@ -19,6 +19,7 @@ from azure.ai.ml._azure_environments import (
     _get_registry_discovery_endpoint_from_metadata,
     _get_storage_endpoint_from_metadata,
     _is_trusted_aml_api_url,
+    _is_trusted_aml_inference_url,
     _is_trusted_aml_resource_provider_url,
     _set_cloud,
 )
@@ -186,6 +187,25 @@ class TestCloudEnvironments:
     )
     def test_is_trusted_aml_api_url(self, cloud_name, url, trusted):
         assert _is_trusted_aml_api_url(url, cloud_name) is trusted
+
+    @pytest.mark.parametrize(
+        "cloud_name, url, trusted",
+        [
+            (AzureEnvironments.ENV_DEFAULT, "https://ept.eastus.inference.ml.azure.com/jobs", True),
+            (AzureEnvironments.ENV_CHINA, "https://ept.chinaeast2.inference.ml.azure.cn/jobs", True),
+            (AzureEnvironments.ENV_US_GOVERNMENT, "https://ept.usgovarizona.inference.ml.azure.us/jobs", True),
+            (AzureEnvironments.ENV_DEFAULT, "https://inference.ml.azure.com/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, "http://ept.eastus.inference.ml.azure.com/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, "https://ept.eastus.inference.ml.azure.com:8443/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, "https://ept.eastus.inference.ml.azure.com.untrusted.invalid/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, "https://ept.eastus.inference.ml.azure.com@untrusted.invalid/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, "https://ept.eastusinference.ml.azure.com/jobs", False),
+            (AzureEnvironments.ENV_CHINA, "https://ept.eastus.inference.ml.azure.com/jobs", False),
+            (AzureEnvironments.ENV_DEFAULT, None, False),
+        ],
+    )
+    def test_is_trusted_aml_inference_url(self, cloud_name, url, trusted):
+        assert _is_trusted_aml_inference_url(url, cloud_name) is trusted
 
     @mock.patch.dict(os.environ, {}, clear=True)
     @pytest.mark.parametrize(

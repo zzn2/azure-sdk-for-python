@@ -201,6 +201,32 @@ def validate_response(response: HttpResponse) -> None:
         raise HttpResponseError(response=response, message=failure_msg, error_format=ARMErrorFormat)
 
 
+def validate_batch_jobs_next_link(next_link: Optional[str], cloud_name: Optional[str]) -> None:
+    """Validate the next page link of a batch jobs list response before it's requested with the user's token.
+
+    :param next_link: The ``nextLink`` from the list response
+    :type next_link: Optional[str]
+    :param cloud_name: cloud name
+    :type cloud_name: Optional[str]
+    :raises ~azure.ai.ml.exceptions.ValidationException: Raised if the link isn't an HTTPS URL on the cloud's Azure
+        Machine Learning API domain.
+    """
+    # This import can't be placed at the top of the file because it causes a circular import
+    from azure.ai.ml._azure_environments import _get_aml_api_domain, _is_trusted_aml_api_url
+
+    if next_link and not _is_trusted_aml_api_url(next_link, cloud_name):
+        raise ValidationException(
+            message=(
+                "The next page link of the batch jobs list is not trusted. Azure Machine Learning only uses HTTPS "
+                f"URLs under '{_get_aml_api_domain(cloud_name)}' for this cloud."
+            ),
+            no_personal_data_message="The batch jobs next page link is not trusted for this cloud.",
+            target=ErrorTarget.BATCH_ENDPOINT,
+            error_category=ErrorCategory.USER_ERROR,
+            error_type=ValidationErrorType.INVALID_VALUE,
+        )
+
+
 def upload_dependencies(
     deployment: Deployment, orchestrators: OperationOrchestrator, credential: Optional[TokenCredential] = None
 ) -> None:

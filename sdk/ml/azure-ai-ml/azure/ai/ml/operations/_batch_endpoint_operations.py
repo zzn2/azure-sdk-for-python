@@ -15,8 +15,10 @@ from marshmallow.exceptions import ValidationError as SchemaValidationError
 
 from azure.ai.ml._artifacts._artifact_utilities import _upload_and_generate_remote_uri
 from azure.ai.ml._azure_environments import (
+    _get_aml_inference_domain,
     _get_aml_resource_id_from_metadata,
     _get_default_cloud_name,
+    _is_trusted_aml_inference_url,
     _resource_to_scopes,
 )
 from azure.ai.ml._exception_helper import log_and_raise_error
@@ -31,7 +33,11 @@ from azure.ai.ml._scope_dependent_operations import (
 from azure.ai.ml._telemetry import ActivityType, monitor_with_activity
 from azure.ai.ml._utils._arm_id_utils import is_ARM_id_for_resource, remove_aml_prefix
 from azure.ai.ml._utils._azureml_polling import AzureMLPolling
-from azure.ai.ml._utils._endpoint_utils import convert_v1_dataset_to_v2, validate_response
+from azure.ai.ml._utils._endpoint_utils import (
+    convert_v1_dataset_to_v2,
+    validate_batch_jobs_next_link,
+    validate_response,
+)
 from azure.ai.ml._utils._http_utils import HttpPipeline
 from azure.ai.ml._utils._logger_utils import OpsLogger
 from azure.ai.ml._utils.utils import _get_mfe_base_url_from_discovery_service, is_private_preview_enabled
@@ -378,6 +384,18 @@ class BatchEndpointOperations(_ScopeDependentOperations):
             endpoint_name=endpoint_name,
             **self._init_kwargs,
         )
+        scoring_uri = endpoint.properties.scoring_uri
+        if not _is_trusted_aml_inference_url(scoring_uri, self._cloud):
+            raise ValidationException(
+                message=(
+                    f"The scoring URI of batch endpoint '{endpoint_name}' is not trusted. Azure Machine Learning only "
+                    f"sends requests to HTTPS URLs under '{_get_aml_inference_domain(self._cloud)}' for this cloud."
+                ),
+                no_personal_data_message="The batch endpoint scoring URI is not trusted for this cloud.",
+                target=ErrorTarget.BATCH_ENDPOINT,
+                error_category=ErrorCategory.USER_ERROR,
+                error_type=ValidationErrorType.INVALID_VALUE,
+            )
 
         headers = dict(EndpointInvokeFields.DEFAULT_HEADER)
         ml_audience_scopes = _resource_to_scopes(_get_aml_resource_id_from_metadata())
@@ -393,7 +411,7 @@ class BatchEndpointOperations(_ScopeDependentOperations):
         while retry_attempts < 5:
             try:
                 response = self._requests_pipeline.post(
-                    endpoint.properties.scoring_uri,
+                    scoring_uri,
                     json=request,
                     headers=headers,
                 )
@@ -455,6 +473,7 @@ class BatchEndpointOperations(_ScopeDependentOperations):
             body = json.loads(response.text())
             jobs.extend(BatchJob._from_rest_object(item) for item in (body.get("value") or []))
             next_link = body.get("nextLink")
+            validate_batch_jobs_next_link(next_link, self._cloud)
         return jobs
 
     def _get_workspace_location(self) -> str:

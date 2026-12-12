@@ -199,7 +199,10 @@ class TestBatchEndpointOperations:
     ) -> None:
         monkeypatch.setattr(EndpointInvokeFields, "DEFAULT_HEADER", {"Content-Type": "application/json"})
         operations = mock_batch_endpoint_operations
-        scoring_uris = {"endpoint-a": "https://endpoint-a.test/jobs", "endpoint-b": "https://endpoint-b.test/jobs"}
+        scoring_uris = {
+            "endpoint-a": "https://endpoint-a.eastus.inference.ml.azure.com/jobs",
+            "endpoint-b": "https://endpoint-b.eastus.inference.ml.azure.com/jobs",
+        }
         operations._batch_operation.get.side_effect = lambda **kwargs: Mock(
             properties=Mock(scoring_uri=scoring_uris[kwargs["endpoint_name"]])
         )
@@ -232,6 +235,30 @@ class TestBatchEndpointOperations:
             != endpoint_b_headers[EndpointInvokeFields.REPEATABILITY_REQUEST_ID]
         )
         assert EndpointInvokeFields.DEFAULT_HEADER == {"Content-Type": "application/json"}
+
+    @pytest.mark.parametrize(
+        "scoring_uri",
+        [
+            "https://untrusted.invalid/jobs",
+            "http://endpoint.eastus.inference.ml.azure.com/jobs",
+            "https://endpoint.eastus.inference.ml.azure.com.untrusted.invalid/jobs",
+            None,
+        ],
+    )
+    def test_batch_invoke_rejects_untrusted_scoring_uri(
+        self, mock_batch_endpoint_operations: BatchEndpointOperations, mocker: MockFixture, scoring_uri
+    ) -> None:
+        operations = mock_batch_endpoint_operations
+        operations._cloud = AzureEnvironments.ENV_DEFAULT
+        operations._batch_operation.get.return_value = Mock(properties=Mock(scoring_uri=scoring_uri))
+        operations._credentials = Mock()
+        post = mocker.patch.object(operations._requests_pipeline, "post")
+
+        with pytest.raises(ValidationException):
+            operations.invoke(endpoint_name="ept")
+
+        operations._credentials.get_token.assert_not_called()
+        post.assert_not_called()
 
     @pytest.mark.skip(reason="invoke is going to change in the next pr until then it is commented")
     @patch.object(BatchEndpoint, "_from_rest_object")
@@ -364,6 +391,23 @@ class TestBatchEndpointOperations:
         requests_pipeline.with_policies.return_value.get.assert_not_called()
         requests_pipeline.get.assert_not_called()
         mock_batch_endpoint_operations._credentials.get_token.assert_not_called()
+
+    def test_list_jobs_rejects_untrusted_next_link(
+        self, mock_batch_endpoint_operations: BatchEndpointOperations, mocker: MockFixture
+    ) -> None:
+        mocker.patch(
+            "azure.ai.ml.operations._batch_endpoint_operations._get_mfe_base_url_from_discovery_service",
+            return_value="https://eastus.api.azureml.ms",
+        )
+        mock_batch_endpoint_operations._cloud = AzureEnvironments.ENV_DEFAULT
+        first_page = Mock(status_code=200, text=Mock(return_value='{"value": [], "nextLink": "https://untrusted.invalid/jobs"}'))
+        get = mocker.patch.object(mock_batch_endpoint_operations._requests_pipeline, "get", return_value=first_page)
+
+        with pytest.raises(ValidationException):
+            mock_batch_endpoint_operations.list_jobs(endpoint_name="ept")
+
+        get.assert_called_once()
+        assert get.call_args.args[0].startswith("https://eastus.api.azureml.ms/")
 
     def test_list_deployment_jobs(
         self, mock_batch_endpoint_operations: BatchEndpointOperations, mocker: MockFixture

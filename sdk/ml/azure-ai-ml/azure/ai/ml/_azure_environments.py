@@ -359,6 +359,38 @@ def _is_trusted_aml_resource_provider_url(url: object, cloud_name: Optional[str]
     return host is not None and _is_host_in_domains(host, _get_aml_resource_provider_domains(cloud_name))
 
 
+def _get_aml_inference_domain(cloud_name: Optional[str] = None) -> str:
+    """Retrieve the Azure Machine Learning inference domain for a cloud, for example ``inference.ml.azure.com``.
+
+    Endpoint scoring URIs are subdomains of this domain, such as ``<endpoint>.eastus.inference.ml.azure.com``. The
+    domain is ``inference.`` followed by the host of the cloud's Azure Machine Learning resource ID, so custom clouds
+    use their own metadata.
+
+    :param cloud_name: cloud name
+    :type cloud_name: Optional[str]
+    :return: The Azure Machine Learning inference domain, or an empty string if the cloud has no resource ID host
+    :rtype: str
+    """
+    host = urlsplit(_get_aml_resource_id_from_metadata(cloud_name)).hostname or ""
+    return f"inference.{host}" if host else ""
+
+
+def _is_trusted_aml_inference_url(url: object, cloud_name: Optional[str] = None) -> bool:
+    """Check whether a URL is an HTTPS URL on the cloud's Azure Machine Learning inference domain.
+
+    :param url: The URL to check
+    :type url: object
+    :param cloud_name: cloud name
+    :type cloud_name: Optional[str]
+    :return: True if the URL uses HTTPS on the default port without user info, and its host is a subdomain of the
+        domain from ``_get_aml_inference_domain``. Otherwise False.
+    :rtype: bool
+    """
+    host = _get_https_url_host(url)
+    domain = _get_aml_inference_domain(cloud_name)
+    return host is not None and bool(domain) and host.endswith("." + domain)
+
+
 def _resource_to_scopes(resource: str) -> List[str]:
     """Convert the resource ID to scopes by appending the /.default suffix and return a list. For example:
     'https://management.core.windows.net/' ->

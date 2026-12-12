@@ -23,7 +23,12 @@ from azure.ai.ml._scope_dependent_operations import (
 from azure.ai.ml._telemetry import ActivityType, monitor_with_activity
 from azure.ai.ml._utils._arm_id_utils import AMLVersionedArmId
 from azure.ai.ml._utils._azureml_polling import AzureMLPolling
-from azure.ai.ml._utils._endpoint_utils import upload_dependencies, validate_response, validate_scoring_script
+from azure.ai.ml._utils._endpoint_utils import (
+    upload_dependencies,
+    validate_batch_jobs_next_link,
+    validate_response,
+    validate_scoring_script,
+)
 from azure.ai.ml._utils._http_utils import HttpPipeline
 from azure.ai.ml._utils._logger_utils import OpsLogger
 from azure.ai.ml._utils._package_utils import package_deployment
@@ -329,6 +334,7 @@ class BatchDeploymentOperations(_ScopeDependentOperations):
             body = json.loads(response.text())
             jobs.extend(BatchJob._from_rest_object(item) for item in (body.get("value") or []))
             next_link = body.get("nextLink")
+            validate_batch_jobs_next_link(next_link, self._cloud)
         return jobs
 
     def _get_workspace_location(self) -> str:
