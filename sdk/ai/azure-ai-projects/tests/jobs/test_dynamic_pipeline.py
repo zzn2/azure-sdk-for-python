@@ -157,7 +157,9 @@ async def test_dynamic_submission_preserves_registered_component_definition(
     operations = client.pipeline_jobs if surface == "pipeline_jobs" else client.beta.jobs
     code = "azureai://accounts/fake-account/projects/fake-project/data/code/versions/1"
     monkeypatch.setattr(
-        operations, "_resolve_asset_uri", AsyncMock(return_value=code) if is_async else Mock(return_value=code)
+        getattr(operations, "_operation", operations),
+        "_resolve_asset_uri",
+        AsyncMock(return_value=code) if is_async else Mock(return_value=code),
     )
     try:
         if is_async:
