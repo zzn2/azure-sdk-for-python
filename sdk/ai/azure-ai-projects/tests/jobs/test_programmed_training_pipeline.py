@@ -246,3 +246,26 @@ def test_repeat_needs_an_open_session():
 
     with pytest.raises(RuntimeError, match="inside the session's with block"):
         training()
+
+
+@component
+def read_loss(response: Input(type="uri_file")) -> Output(type="number"):
+    del response
+    return 0.0
+
+
+def test_step_result_is_declared_only_when_referenced():
+    @pipeline(**_RUNTIME)
+    def training():
+        with pt.create_session(base_model="m", lora_rank=8, connection="loom"):
+            step = pt.forward_backward(data=[{"x": 1}], loss_fn="cross_entropy")
+            read_loss(response=step.outputs.result)
+            pt.optim_step(learning_rate=1e-4)
+
+    jobs = training().as_dict()["jobs"]
+    step = jobs["forward_backward"]
+    assert step["component"]["outputs"]["result"] == {"type": "uri_file"}
+    assert step["outputs"]["result"] == {"job_output_type": "uri_file", "mode": "ReadWriteMount"}
+    assert jobs["read_loss"]["inputs"]["response"]["value"] == "${{parent.jobs.forward_backward.outputs.result}}"
+    assert "result" not in jobs["optim_step"]["component"]["outputs"]
+    assert jobs["optim_step"]["outputs"] == {}
