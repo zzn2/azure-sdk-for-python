@@ -8,6 +8,8 @@ Each function adds one Fine-Tuning Session operation as a ``programmed_training`
 enclosing ``@pipeline``. The node sends one request to the session through a Programmed Training
 project connection and does not run on compute. Every step returns a node whose
 ``outputs.session_id`` identifies the session, so later steps can take it as their ``session_id``.
+``outputs.result`` is a ``uri_file`` holding the operation's JSON response; it is declared on the
+node only when referenced.
 
 Use :func:`create_session` as a context manager to skip the plumbing: steps inside the ``with``
 block take ``session_id`` from the previous step and ``connection`` from the session, and the
@@ -171,7 +173,7 @@ class _Session(_Node, _SessionScope):
     the session.
     """
 
-    def __init__(self, context: Any, name: str, outputs: SimpleNamespace, connection: Any) -> None:
+    def __init__(self, context: Any, name: str, outputs: Any, connection: Any) -> None:
         super().__init__(context, name, outputs)
         self._connection = connection
         self._latest = outputs.session_id
@@ -196,6 +198,29 @@ class _ResumedSession(_SessionScope):
 
 
 _ACTIVE_SESSION: ContextVar[Optional[_SessionScope]] = ContextVar("programmed_training_session", default=None)
+
+
+class _StepOutputs:
+    """Outputs of a step; ``result`` is declared on the node the first time it is referenced."""
+
+    def __init__(self, context: Any, node: str) -> None:
+        self._context = context
+        self._node = node
+        self.session_id = _OutputRef(context, node, "session_id", "string", None)
+
+    def __getattr__(self, name: str) -> _OutputRef:
+        if name != "result":
+            raise AttributeError(name)
+        graph_node = self._context.jobs[self._node]
+        graph_node["component"]["outputs"]["result"] = {"type": AssetTypes.URI_FILE}
+        graph_node["outputs"]["result"] = {
+            "job_output_type": AssetTypes.URI_FILE,
+            "mode": InputOutputModes.READ_WRITE_MOUNT,
+        }
+        self.result = _OutputRef(
+            self._context, self._node, "result", AssetTypes.URI_FILE, InputOutputModes.READ_WRITE_MOUNT
+        )
+        return self.result
 
 
 def _binding(context: Any, value: Any, argument: str) -> str:
@@ -290,7 +315,7 @@ def _add_step(
         component["display_name"] = display_name
         node["display_name"] = display_name
     context.jobs[name] = node
-    outputs = SimpleNamespace(session_id=_OutputRef(context, name, "session_id", "string", None))
+    outputs = _StepOutputs(context, name)
     if operation == "create_session":
         return _Session(context, name, outputs, connection)
     if session is not None:
