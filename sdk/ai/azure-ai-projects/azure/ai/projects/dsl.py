@@ -46,6 +46,7 @@ __all__ = [
     "Output",
     "RunFunction",
     "component",
+    "condition",
     "do_while",
     "dynamic",
     "load_component",
@@ -71,7 +72,7 @@ class Output:
     A parameter declares a writable file or folder with the parameter's name, read-write
     mounted unless ``mode`` is specified. A return annotation declares a single primitive
     output named ``output`` of type ``boolean``, ``string``, ``integer``, or ``number``.
-    Mark a boolean return with ``is_control=True`` to use it as a loop condition.
+    Mark a boolean return with ``is_control=True`` to use it as a loop or if-else condition.
     """
 
     type: Union[str, AssetTypes]
@@ -1348,6 +1349,73 @@ def pipeline(  # pylint: disable=too-many-statements
         return build
 
     return decorate
+
+
+def condition(  # pylint: disable=protected-access
+    condition: Union[bool, _InputRef, _OutputRef],
+    true_block: SimpleNamespace,
+    false_block: SimpleNamespace,
+) -> None:
+    """Choose one of two nodes in the current pipeline.
+
+    The condition can be a static boolean, a boolean pipeline input, or a boolean control
+    output declared with ``Output(type="boolean", is_control=True)``.
+
+    :param condition: Value that selects the block to run.
+    :type condition: bool
+    :param true_block: Command or nested pipeline node to run when the condition is true.
+    :type true_block: object
+    :param false_block: Command or nested pipeline node to run when the condition is false.
+    :type false_block: object
+    :raises RuntimeError: If called outside a ``@pipeline`` function.
+    :raises ValueError: If the condition or either block is invalid.
+    """
+    context = _ACTIVE_PIPELINE.get()
+    if context is None:
+        raise RuntimeError("condition must be called inside a @pipeline function.")
+
+    for name, block in (("true_block", true_block), ("false_block", false_block)):
+        if (
+            not isinstance(block, _Node)
+            or block._context is not context
+            or block._graph_node["type"]
+            not in (
+                "command",
+                "pipeline",
+            )
+        ):
+            raise ValueError(f"condition {name} must be a command or pipeline node from the current pipeline.")
+
+    serialized_condition: Union[bool, str]
+    if isinstance(condition, bool):
+        serialized_condition = condition
+    elif isinstance(condition, _InputRef) and condition.owner is context and condition.type == "boolean":
+        serialized_condition = f"${{{{parent.inputs.{condition.name}}}}}"
+    elif (
+        isinstance(condition, _OutputRef)
+        and condition.owner is context
+        and condition.type == "boolean"
+        and condition.is_control
+    ):
+        serialized_condition = f"${{{{parent.jobs.{condition.node}.outputs.{condition.name}}}}}"
+    else:
+        raise ValueError(
+            "condition must be a static bool, a boolean pipeline input, or a boolean control output "
+            "from the current pipeline."
+        )
+
+    node: Dict[str, Any] = {
+        "type": "if_else",
+        "condition": serialized_condition,
+        "true_block": f"${{{{parent.jobs.{true_block._name}}}}}",
+        "false_block": f"${{{{parent.jobs.{false_block._name}}}}}",
+    }
+    name = "if_else"
+    suffix = 2
+    while name in context.jobs:
+        name = f"if_else_{suffix}"
+        suffix += 1
+    context.jobs[name] = node
 
 
 def do_while(  # pylint: disable=protected-access
